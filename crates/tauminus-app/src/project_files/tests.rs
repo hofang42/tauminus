@@ -629,8 +629,11 @@ impl crate::ports::HostExec for GitMetadata {
             };
             Ok(crate::ports::ExecOutput {
                 code: Some(0),
+                post_pin_error: None,
                 stdout,
+                stderr: Vec::new(),
                 truncated: false,
+                stopped_at_cap: false,
             })
         })
     }
