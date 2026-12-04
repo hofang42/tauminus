@@ -1270,6 +1270,8 @@ export type GitBranchView = {
 
 export type GitCommitView = {
 	summary: string,
+	branch: string | null,
+	fileCount: number | null,
 };
 
 export type GitDiffContentView = { kind: "empty" } | { kind: "conflicted" } | { kind: "patch"; hunks: GitDiffHunkView[]; stats: GitDiffStatsView } | { kind: "binary"; stats: GitDiffStatsView } | { kind: "tooLarge"; limitBytes: number; stats: GitDiffStatsView | null };

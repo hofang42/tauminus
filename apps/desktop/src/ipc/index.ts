@@ -595,8 +595,10 @@ export async function inspectorClient(): Promise<InspectorClient> {
     list: (project, path) => files.list(project, path),
     read: (project, path) => files.read(project, path),
     readRange: (project, path, offset, length) => files.readRange(project, path, offset, length),
-    status: async () => {
-      throw new Error("This folder has no verified Git repository.");
+    status: async (project) => {
+      const { sharedFakeGit } = await import("./fake-git.ts");
+      const snapshot = await sharedFakeGit().status(project, "manual");
+      return { branch: snapshot.branch.name, changes: [], skipped: 0 };
     },
     diff: async () => {
       throw new Error("No tracked diff is available.");

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { notifyGitRefresh } from "./git-refresh.ts";
 import { Channel, invoke } from "@tauri-apps/api/core";
 
 import {
@@ -252,9 +253,11 @@ export const tauriProjectFiles: ProjectFilesClient = {
       replace: options?.replace ?? true,
     });
     try {
-      return await invoke<FsWriteView>("fs_write", bytes, {
+      const written = await invoke<FsWriteView>("fs_write", bytes, {
         headers: { "x-tauminus-fs-write": meta },
       });
+      notifyGitRefresh(projectId, "editorSaved");
+      return written;
     } catch (error) {
       if (isCommandError(error)) {
         throw new SessionCommandError(error);

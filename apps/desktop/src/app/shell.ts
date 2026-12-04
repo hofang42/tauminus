@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { notifyGitRefresh } from "@/ipc/git-refresh.ts";
 import { type Keymap, type Platform, detectPlatform } from "@/features/keymap/keymap.ts";
 import type { MenuAnchor } from "@/design/Menu.tsx";
 import { loadKeymap } from "@/features/keymap/editing.ts";
@@ -499,6 +500,12 @@ export class AppShell {
         // Set once the controller exists: triggers fire only after output.
         let created: TerminalController | undefined;
         const controller = new TerminalController(options.sessions, {
+          onCommandEnded: () => {
+            const owner = this.workspace
+              .getSnapshot()
+              .tabs.find((tab) => paneIds(tab.root).includes(paneId));
+            if (owner) notifyGitRefresh(owner.project, "commandEnded");
+          },
           ...(this.hostLinks ? { hostLinks: this.hostLinks } : {}),
           ...(saved && {
             openFresh: () => {

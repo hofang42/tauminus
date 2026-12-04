@@ -113,6 +113,8 @@ impl From<ExecError> for GitError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitResult {
     pub summary: String,
+    pub branch: Option<String>,
+    pub file_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1907,7 +1909,7 @@ impl<'a> GitHost<'a> {
         if !staged {
             return Err(GitError::NothingStaged);
         }
-        let (cleaned, result) = self.clean_commit_message(message).await?;
+        let (cleaned, mut result) = self.clean_commit_message(message).await?;
         let sign = self.commit_signing().await?;
         self.check_message_hooks().await?;
         self.project.mark_stale();
@@ -1932,6 +1934,16 @@ impl<'a> GitHost<'a> {
         let expected_oid = self
             .create_commit(before_head.as_deref(), cleaned, sign, &cancel)
             .await?;
+        result.branch = match &target {
+            CommitTarget::Symbolic(reference) => Some(
+                reference
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(reference)
+                    .to_owned(),
+            ),
+            CommitTarget::Detached => None,
+        };
+        result.file_count = self.commit_file_count(&expected_oid).await;
         let attempt = UncertainCommit {
             repo: self.repo().identity.clone(),
             target,
@@ -1940,6 +1952,36 @@ impl<'a> GitHost<'a> {
             result,
         };
         self.publish_commit(attempt, before_head, cancel).await
+    }
+
+    async fn commit_file_count(&self, expected_oid: &str) -> Option<u32> {
+        // Count the immutable commit produced after pre-commit, including an
+        // initial commit. A bounded or unavailable summary cannot undo publication.
+        self.runner
+            .read(
+                &[
+                    "diff-tree",
+                    "--root",
+                    "--no-commit-id",
+                    "-r",
+                    "--name-only",
+                    "-z",
+                    "--find-renames",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    expected_oid,
+                    "--",
+                ],
+                1024 * 1024,
+            )
+            .await
+            .ok()
+            .and_then(|out| {
+                if out.code != Some(0) || out.truncated || !out.stdout.ends_with(&[0]) {
+                    return None;
+                }
+                u32::try_from(nul_records(&out)?.count()).ok()
+            })
     }
 
     async fn clean_commit_message(
@@ -2562,6 +2604,8 @@ fn verify_file(
 
 fn commit_result(message: &str) -> CommitResult {
     CommitResult {
+        branch: None,
+        file_count: None,
         summary: message
             .trim()
             .lines()

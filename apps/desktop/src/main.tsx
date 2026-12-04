@@ -5,7 +5,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { InspectorStore } from "@/features/inspector/inspector-store.ts";
-import { inspectorClient } from "@/ipc/index.ts";
+import { inspectorClient, gitClient } from "@/ipc/index.ts";
 
 import { Root } from "@/app/Root.tsx";
 import { openSettingsStorage } from "@/app/settings-storage.ts";
@@ -64,7 +64,7 @@ const settingsStore = await settingsClient(safeLocalStorage());
 const storage = await openSettingsStorage(safeLocalStorage(), settingsStore);
 
 // Created outside React so StrictMode's double mount cannot open or close sessions.
-const inspector = new InspectorStore(await inspectorClient());
+const inspector = new InspectorStore(await inspectorClient(), await gitClient());
 const shell = new AppShell({
   sessions: await sessionClient(),
   preflight: await preflightClient(),

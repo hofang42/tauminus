@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { GitDiffTab } from "@/features/inspector/GitDiffTab.tsx";
 import { Inspector } from "@/features/inspector/Inspector.tsx";
 import type { InspectorStore } from "@/features/inspector/inspector-store.ts";
 
@@ -63,6 +64,9 @@ export function Root({ shell, inspector }: { shell: AppShell; inspector?: Inspec
     () => shell.start.getSnapshot().open,
   );
   const picked = projects.projects.find((p) => p.id === pickedProject);
+  const diffProject = active?.diff
+    ? projects.projects.find((p) => p.id === active.project)
+    : undefined;
   // Typing and clicking keep an open vault from locking. Capture phase: the
   // terminal handles its keys before they would bubble here.
   useEffect(() => {
@@ -239,7 +243,19 @@ export function Root({ shell, inspector }: { shell: AppShell; inspector?: Inspec
           <TabStrip shell={shell} />
           <FirstLaunchHint shell={shell} />
           <div data-work-area className="min-h-0 min-w-0 flex-1 overflow-hidden p-2">
-            {active ? (
+            {active?.diff && inspector?.git ? (
+              diffProject?.path === active.diff.root && diffProject.host === active.host ? (
+                <GitDiffTab
+                  key={active.id}
+                  git={inspector.git}
+                  project={active.project}
+                  path={active.diff.path}
+                  scope={active.diff.scope}
+                />
+              ) : (
+                <p>The project folder changed. Reopen the diff from Changes.</p>
+              )
+            ) : active ? (
               <PaneTree
                 key={active.id}
                 workspace={workspace}

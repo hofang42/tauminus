@@ -93,14 +93,17 @@ export function workspaceSpecOf(
       anchors.set(window.control, pane);
     }
   }
-  const tabs = snapshot.tabs.filter(({ root }) => {
+  const tabs = snapshot.tabs.filter(({ root, diff }) => {
+    if (diff) return false;
     if (root.kind !== "pane") return true;
     const window = windows.get(root.id);
     return !window || anchors.get(window.control) === root.id;
   });
   const activeWindow = active?.root.kind === "pane" ? windows.get(active.root.id) : undefined;
   const activeAnchor = activeWindow && anchors.get(activeWindow.control);
-  const activeTab = (activeAnchor && paneTabs.get(activeAnchor)) ?? active?.id;
+  const activeTab =
+    (activeAnchor && paneTabs.get(activeAnchor)) ??
+    (active?.diff ? tabs.find((t) => t.id === active.opener)?.id : active?.id);
   return {
     tabs: tabs.map((tab) => {
       return {

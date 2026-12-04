@@ -29,6 +29,8 @@ import {
   type Row,
 } from "./tree.ts";
 import { useFileActions } from "./file-actions.tsx";
+import { ChangesPanel } from "./ChangesPanel.tsx";
+import type { GitClient } from "@/ipc/git.ts";
 import "./inspector.css";
 
 export function Inspector({
@@ -106,6 +108,7 @@ export function Inspector({
       ) : (
         <TreePane
           key={JSON.stringify([project.id, project.host, project.path, context])}
+          gitClient={store.git}
           tree={tree}
           shell={shell}
           visible={active}
@@ -124,11 +127,13 @@ export function Inspector({
 }
 
 function TreePane({
+  gitClient,
   tree,
   shell,
   visible,
   refreshContext,
 }: {
+  gitClient: GitClient | undefined;
   refreshContext: () => void;
   tree: ProjectTree;
   shell: AppShell;
@@ -137,6 +142,26 @@ function TreePane({
   const [tab, setTab] = useState<"files" | "changes" | "ports">("files");
   const state = useSyncExternalStore(tree.subscribe, tree.getSnapshot);
   const panelId = useId();
+  const [repository, setRepository] = useState(false);
+  const probeRevision = useRef(0);
+  const probeRepository = async () => {
+    const current = tree.captureIntent();
+    const revision = ++probeRevision.current;
+    try {
+      const snapshot = await gitClient?.status(tree.project.id, "manual");
+      if (current() && revision === probeRevision.current) {
+        setRepository(Boolean(snapshot));
+        setChangesError("");
+      }
+    } catch (error) {
+      if (current() && revision === probeRevision.current) {
+        setRepository(false);
+        setChangesError(error instanceof Error ? error.message : "Git unavailable.");
+      }
+    }
+  };
+  const [changesError, setChangesError] = useState("");
+  const unavailable = setChangesError;
   const [query, setQuery] = useState("");
   const [hidden, setHidden] = useState(false);
   const [selected, setSelected] = useState("");
@@ -180,7 +205,7 @@ function TreePane({
   );
   // A failed Git refresh keeps the reason and Retry action visible on Changes, but
   // disabled tabs cannot own the keyboard's only entry point into the tab list.
-  const tabbableTab = tab === "changes" && state.git !== "ready" ? "files" : tab;
+  const tabbableTab = tab === "changes" && (!repository || !!changesError) ? "files" : tab;
   const root = state.folders.get("");
   const host = tree.project.host
     ? (shell.hosts.getSnapshot().view.hosts.find((h) => h.id === tree.project.host)?.label ??
@@ -437,11 +462,13 @@ function TreePane({
             aria-selected={tab === t}
             aria-controls={panelId}
             aria-describedby={
-              t === "changes" && state.git !== "ready" ? `${panelId}-git-reason` : undefined
+              t === "changes" && (!repository || !!changesError)
+                ? `${panelId}-git-reason`
+                : undefined
             }
-            disabled={t === "changes" && state.git !== "ready"}
-            aria-disabled={t === "changes" && state.git !== "ready" ? true : undefined}
-            title={t === "changes" && state.git !== "ready" ? state.gitReason : undefined}
+            disabled={t === "changes" && (!repository || !!changesError)}
+            aria-disabled={t === "changes" && (!repository || !!changesError) ? true : undefined}
+            title={t === "changes" && (!repository || !!changesError) ? state.gitReason : undefined}
             onClick={() => setTab(t)}
           >
             {t.charAt(0).toUpperCase() + t.slice(1)}
@@ -471,34 +498,26 @@ function TreePane({
           <p id={`${panelId}-git-reason`}>
             {state.git === "ready"
               ? `${state.branch ?? "Detached HEAD"}, ${state.changes.length} raw-byte changes; ${state.skipped} working files not inspected`
-              : state.gitReason}
+              : changesError || state.gitReason}
           </p>
         </header>
         {state.notice && <output className="inspector-note">{state.notice}</output>}
         {tab === "ports" ? (
           <Ports shell={shell} host={tree.project.host} />
+        ) : tab === "changes" && gitClient ? (
+          visible && (
+            <ChangesPanel
+              projectRoot={tree.project.path}
+              reveal={(value) => void revealTree(value)}
+              onUnavailable={unavailable}
+              git={gitClient}
+              project={tree.project.id}
+              toast={(message) => shell.toast(message)}
+              open={(file, scope) => shell.workspace.openDiff(tree.project, file, scope)}
+            />
+          )
         ) : tab === "changes" ? (
-          <div className="inspector-note inspector-scroll">
-            <Button size="sm" busy={state.git === "loading"} onClick={() => void tree.git()}>
-              Refresh Git status
-            </Button>
-            {state.git !== "ready" ? (
-              <p>{state.gitReason}</p>
-            ) : state.changes.length === 0 ? (
-              <p>No proven raw-byte changes. {state.skipped} working files not inspected.</p>
-            ) : (
-              <ul>
-                {state.changes.map((c) => (
-                  <li key={c.path}>
-                    <button onClick={() => setPreview({ path: c.path, diff: c.status !== "??" })}>
-                      {c.status} {display(c.path)}
-                    </button>
-                    <button onClick={() => void revealTree(c.path)}>Reveal in tree</button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+          <p>Git commands unavailable.</p>
         ) : (
           <>
             <div
@@ -516,7 +535,14 @@ function TreePane({
               >
                 Folder actions
               </Button>
-              <Button size="sm" onClick={() => void tree.refresh()}>
+              <Button
+                size="sm"
+                onClick={() => {
+                  setChangesError("");
+                  void tree.refresh();
+                  void probeRepository();
+                }}
+              >
                 Refresh
               </Button>
               <Button size="sm" onClick={() => tree.collapse()}>
