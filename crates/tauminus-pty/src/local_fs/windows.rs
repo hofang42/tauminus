@@ -143,6 +143,7 @@ struct Acl {
 )]
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn CreateDirectoryW(path: *const u16, attributes: *const DirectorySecurityAttributes) -> i32;
     fn GetFinalPathNameByHandleW(handle: RawHandle, path: *mut u16, len: u32, flags: u32) -> u32;
     fn GetFileInformationByHandle(handle: RawHandle, info: *mut ByHandleFileInformation) -> i32;
     fn GetFileInformationByHandleEx(handle: RawHandle, class: u32, info: *mut u8, len: u32) -> i32;
@@ -921,6 +922,38 @@ fn current_user_sid(path: &Path) -> Result<String, FsError> {
         std::slice::from_raw_parts(wide_sid, len)
     };
     Ok(OsString::from_wide(slice).to_string_lossy().into_owned())
+}
+
+#[repr(C)]
+struct DirectorySecurityAttributes {
+    size: u32,
+    descriptor: *mut std::ffi::c_void,
+    inherit: i32,
+}
+
+/// Create the snapshot root with a protected DACL from its first instant;
+/// child files and directories inherit access for the current user only.
+pub(crate) fn create_private_directory(path: &Path) -> io::Result<()> {
+    let sid = current_user_sid(path).map_err(io::Error::other)?;
+    let sd =
+        security_descriptor(&format!("D:P(A;OICI;FA;;;{sid})"), path).map_err(io::Error::other)?;
+    let attributes = DirectorySecurityAttributes {
+        size: u32::try_from(size_of::<DirectorySecurityAttributes>())
+            .expect("SECURITY_ATTRIBUTES ABI"),
+        descriptor: sd.0,
+        inherit: 0,
+    };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    #[allow(
+        unsafe_code,
+        reason = "create directory with the caller-only DACL atomically"
+    )]
+    // SAFETY: wide is NUL-terminated and the attributes and descriptor remain live.
+    if unsafe { CreateDirectoryW(wide.as_ptr(), &raw const attributes) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 fn restrictive_security_descriptor(path: &Path) -> Result<LocalMem, FsError> {

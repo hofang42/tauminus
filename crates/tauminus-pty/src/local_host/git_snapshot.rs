@@ -3,7 +3,8 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -86,7 +87,7 @@ impl GitSnapshotDir {
             let entry = entry.map_err(setup_failed)?;
             let name = entry.file_name();
             if name.to_string_lossy().starts_with("sharedindex.") {
-                symlink(entry.path(), git.join(&name)).map_err(setup_failed)?;
+                link_entry(&entry.path(), &git.join(&name)).map_err(setup_failed)?;
             }
         }
         git.to_str()
@@ -99,12 +100,14 @@ impl GitSnapshotDir {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let temp = std::path::absolute(std::env::temp_dir())?;
         let pid = std::process::id();
-        let mut builder = fs::DirBuilder::new();
-        builder.mode(0o700);
         for _ in 0..128 {
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = temp.join(format!("tm-git.{pid}.{sequence}"));
-            match builder.create(&path) {
+            #[cfg(unix)]
+            let created = fs::DirBuilder::new().mode(0o700).create(&path);
+            #[cfg(windows)]
+            let created = crate::local_fs::create_private_directory(&path);
+            match created {
                 Ok(()) => return Ok(Self(path)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
                 Err(error) => return Err(error),
@@ -130,12 +133,11 @@ fn setup_failed(error: io::Error) -> ExecError {
 }
 
 fn write_readonly(path: &Path, bytes: &[u8]) -> Result<(), ExecError> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o444)
-        .open(path)
-        .map_err(setup_failed)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o444);
+    let mut file = options.open(path).map_err(setup_failed)?;
     file.write_all(bytes).map_err(setup_failed)
 }
 
@@ -164,10 +166,26 @@ fn link_entries(source: &Path, destination: &Path, names: &[&str]) -> Result<(),
     for name in names {
         let path = source.join(name);
         match fs::symlink_metadata(&path) {
-            Ok(_) => symlink(path, destination.join(name)).map_err(setup_failed)?,
+            Ok(_) => link_entry(&path, &destination.join(name)).map_err(setup_failed)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => return Err(setup_failed(error)),
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn link_entry(source: &Path, destination: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(source, destination)
+}
+
+#[cfg(windows)]
+fn link_entry(source: &Path, destination: &Path) -> io::Result<()> {
+    // A host that cannot create these links cannot provide an isolated read.
+    // Propagate the error before Git starts.
+    if fs::metadata(source)?.is_dir() {
+        std::os::windows::fs::symlink_dir(source, destination)
+    } else {
+        std::os::windows::fs::symlink_file(source, destination)
+    }
 }

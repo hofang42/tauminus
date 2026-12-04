@@ -13,7 +13,7 @@ use tauminus_domain::git_status::{
     GIT_TIMEOUT_MS, GitFileState, GitMessageError, GitParseError, GitPathError, GitStatus,
     GitStatusEntry, MAX_COMMIT_MESSAGE_BYTES, MAX_DIFF_BYTES, MAX_STATUS_BYTES, MAX_STATUS_ENTRIES,
     MAX_STDERR_BYTES, REFRESH_DEBOUNCE_MS, RefreshDirective, RefreshSchedule, RefreshTrigger,
-    cap_stderr, is_not_a_repository, parse_diff_with_numstat, parse_status, parse_unified_diff,
+    cap_stderr, is_not_a_repository, parse_diff_with_numstat, parse_status,
     validate_commit_message, validate_repo_path,
 };
 use tauminus_domain::{HostPath, HostRef, OsFamily, ProjectId};
@@ -1275,21 +1275,22 @@ impl<'a> GitHost<'a> {
     }
 
     async fn check_status_clean_filters(&self, status: &GitStatus) -> Result<(), GitError> {
+        // A frozen attribute source must not hide worktree conversions such as
+        // text/eol, even when no external clean filter is configured.
+        let changed = changed_attribute_paths(&status.entries)?;
+        for path in changed {
+            self.check_diff_attribute_file(path, &status.entries)
+                .await
+                .map_err(|_| GitError::Unavailable(
+                    "uncommitted .gitattributes may change Git status; commit or review .gitattributes first".into(),
+                ))?;
+        }
         let active = &self.repo().active_clean_filters;
         if active.is_empty() {
             return Ok(());
         }
         if status.truncated && !active.is_disjoint(&self.repo().tracked_filter_names) {
             return Err(clean_filter_status_error());
-        }
-        for path in
-            changed_attribute_paths(&status.entries).map_err(|_| clean_filter_status_error())?
-        {
-            self.check_worktree_attributes(path, &status.entries, |bytes| {
-                reject_active_filter_rules(bytes, active)
-            })
-            .await
-            .map_err(|_| clean_filter_status_error())?;
         }
         let mut paths = BTreeSet::new();
         for entry in &status.entries {
@@ -1546,24 +1547,6 @@ impl<'a> GitHost<'a> {
         validate(file.as_ref().map(|file| file.bytes.as_slice()))
     }
 
-    async fn check_worktree_attributes(
-        &self,
-        path: &str,
-        entries: &[GitStatusEntry],
-        validate: impl Fn(&[u8]) -> Result<(), GitError> + Send,
-    ) -> Result<(), GitError> {
-        if entries
-            .iter()
-            .any(|entry| entry.path == path && entry.staged && entry.state != GitFileState::Deleted)
-        {
-            validate(&self.read_attribute_blob(&format!(":{path}")).await?)?;
-        }
-        if let Some(file) = self.inspect_worktree_attribute(path).await? {
-            validate(&file.bytes)?;
-        }
-        Ok(())
-    }
-
     async fn inspect_worktree_attribute(&self, path: &str) -> Result<Option<PinnedFile>, GitError> {
         let path = path
             .split('/')
@@ -1582,52 +1565,39 @@ impl<'a> GitHost<'a> {
         orig_path: Option<&str>,
         deleted: bool,
     ) -> Result<FileDiff, GitError> {
-        let finish = |mut diff: FileDiff| {
-            diff.orig_path = orig_path.map(str::to_owned);
-            diff
-        };
         let binary = self.check_blob_diff_attributes(path, head_path).await?;
-        let object = format!("{head}:{head_path}");
-        let blob = check(
-            self.runner
-                .read(&["cat-file", "blob", &object], MAX_DIFF_BYTES + 1)
-                .await?,
-            false,
-        )?;
-        if binary || blob.stdout.contains(&0) {
-            return Ok(finish(FileDiff {
-                path: path.to_owned(),
-                orig_path: None,
-                content: DiffContent::Binary {
-                    stats: DiffStats {
-                        binary: true,
-                        ..DiffStats::default()
-                    },
-                },
-            }));
-        }
-        if blob.truncated || blob.stdout.len() > MAX_DIFF_BYTES {
-            return Ok(finish(FileDiff::oversized(path, None)));
-        }
-        let operand = format!("./{path}");
         let mut args = diff_args();
-        // Git 2.56.1 reads stdin twice when --numstat and --patch are combined.
-        args.extend([
-            "--no-index",
-            "--",
-            "-",
-            if deleted { "/dev/null" } else { &operand },
-        ]);
-        let out = check(
-            self.runner
-                .read_input(&args, MAX_DIFF_BYTES + 1, blob.stdout)
-                .await?,
-            true,
-        )?;
-        if out.truncated {
-            return Ok(finish(FileDiff::oversized(path, None)));
+        let object = format!("{head}:{head_path}");
+        if deleted {
+            // Compare against the empty tree, limiting the deletion to the old path.
+            args[0] = "diff-tree";
+            args.extend([
+                "-r",
+                "--no-commit-id",
+                "--no-renames",
+                "--numstat",
+                head,
+                self.repo().empty_tree,
+                "--",
+                head_path,
+            ]);
+        } else {
+            // Git's blob-to-file comparison streams both inputs on the host.
+            // Only the resulting patch and its numstat cross the output limit.
+            args.extend(["--numstat", &object, "--", path]);
         }
-        Ok(finish(parse_unified_diff(path, &out.stdout)?))
+        let out = check(self.runner.read(&args, DIFF_OUTPUT).await?, false)?;
+        let mut diff = parse_diff_with_numstat(path, &out.stdout, out.truncated)?;
+        if binary && !matches!(diff.content, DiffContent::Empty) {
+            diff.content = DiffContent::Binary {
+                stats: DiffStats {
+                    binary: true,
+                    ..DiffStats::default()
+                },
+            };
+        }
+        diff.orig_path = orig_path.map(str::to_owned);
+        Ok(diff)
     }
 
     async fn check_blob_diff_attributes(
@@ -1989,23 +1959,29 @@ impl<'a> GitHost<'a> {
     async fn commit_signing(&self) -> Result<bool, GitError> {
         let signing = check(
             self.runner
-                .read(
+                .commit_policy_read(
                     &["config", "--type=bool", "--get", "commit.gpgSign"],
                     SMALL_OUTPUT,
                 )
                 .await?,
             true,
         )?;
-        Ok(signing.code == Some(0) && signing.stdout.trim_ascii() == b"true")
+        match (signing.code, signing.stdout.trim_ascii(), signing.truncated) {
+            (Some(0), b"true", false) => Ok(true),
+            (Some(0), b"false", false) | (Some(1), b"", false) => Ok(false),
+            _ => Err(GitError::Unavailable(
+                "could not determine Git commit signing policy".into(),
+            )),
+        }
     }
 
     async fn check_message_hooks(&self) -> Result<(), GitError> {
         let mut unsupported = false;
         for name in ["prepare-commit-msg", "commit-msg"] {
-            let request =
-                self.runner
-                    .request(&["hook", "list", "-z", name], SMALL_OUTPUT, true, true);
-            let out = self.runner.read_request(request).await?;
+            let out = self
+                .runner
+                .commit_policy_read(&["hook", "list", "-z", name], SMALL_OUTPUT)
+                .await?;
             if is_not_a_repository(out.code, &out.stderr) {
                 return Err(GitError::NotARepository);
             }
@@ -2023,20 +1999,21 @@ impl<'a> GitHost<'a> {
             return Ok(());
         }
         let family = self.repo().identity.toplevel.family();
-        let request = self.runner.request(
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-path",
-                "hooks/prepare-commit-msg",
-                "--git-path",
-                "hooks/commit-msg",
-            ],
-            SMALL_OUTPUT,
-            true,
-            true,
-        );
-        let paths = check(self.runner.read_request(request).await?, false)?;
+        let paths = self
+            .runner
+            .commit_policy_read(
+                &[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-path",
+                    "hooks/prepare-commit-msg",
+                    "--git-path",
+                    "hooks/commit-msg",
+                ],
+                SMALL_OUTPUT,
+            )
+            .await?;
+        let paths = check(paths, false)?;
         let lines = utf8_lines(&paths, family)?;
         let [prepare, commit_msg] = lines.as_slice() else {
             return Err(GitError::Parse("invalid Git hook location".into()));
@@ -2757,20 +2734,6 @@ fn clean_filter_status_error() -> GitError {
     )
 }
 
-fn reject_active_filter_rules(bytes: &[u8], active: &BTreeSet<String>) -> Result<(), GitError> {
-    attribute_rules(bytes, |pattern, attrs| {
-        if pattern.starts_with("[attr]")
-            || attrs
-                .iter()
-                .filter_map(|attr| attr.strip_prefix("filter="))
-                .any(|name| active.contains(name))
-        {
-            return Err(clean_filter_status_error());
-        }
-        Ok(())
-    })
-}
-
 fn attribute_rules(
     bytes: &[u8],
     mut rule: impl FnMut(&str, Vec<&str>) -> Result<(), GitError>,
@@ -2963,6 +2926,13 @@ impl GitRunner<'_> {
     async fn read(&self, args: &[&str], cap: usize) -> Result<ExecOutput, GitError> {
         self.read_request(self.request(args, cap, true, false))
             .await
+    }
+
+    /// Query the effective policy of the explicit commit, including system and
+    /// user configuration, without invoking hooks or writing repository state.
+    async fn commit_policy_read(&self, args: &[&str], cap: usize) -> Result<ExecOutput, GitError> {
+        let request = self.request(args, cap, false, true);
+        self.read_request(request).await
     }
 
     async fn read_input(

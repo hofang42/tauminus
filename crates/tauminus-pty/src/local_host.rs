@@ -13,7 +13,6 @@ use std::time::Duration;
 
 #[cfg(windows)]
 use process_job::Child;
-#[cfg(unix)]
 use tauminus_app::ports::GitReadSnapshot;
 use tauminus_app::ports::{
     BoundHostExec, BoxFuture, DirIdentity, ExecError, ExecOutput, ExecRequest, FolderProblem,
@@ -269,8 +268,16 @@ async fn run_local(
         () = &mut cancellation => return Err(ExecError::Cancelled),
         () = std::future::ready(()) => (),
     }
+    // Both launchers receive the private git-dir; keep its owner alive until
+    // the child exits, including on cancellation.
+    let _snapshot = if let Some(policy) = &request.git_snapshot {
+        verify_pins(&request.pins)?;
+        Some(GitSnapshotDir::prepare(policy, &mut request.argv)?)
+    } else {
+        None
+    };
     #[cfg(unix)]
-    let ((mut child, mut stdin, stdout, stderr, group), _snapshot) = spawn_unix(&request)?;
+    let (mut child, mut stdin, stdout, stderr, group) = spawn_unix(&request)?;
     #[cfg(windows)]
     let (mut child, mut stdin, stdout, stderr, group) = process_job::spawn(&request)?;
     let input = request.stdin.take();
@@ -332,17 +339,8 @@ type Spawned = (
 );
 
 #[cfg(unix)]
-fn spawn_unix(request: &ExecRequest) -> Result<(Spawned, Option<GitSnapshotDir>), ExecError> {
-    if request.git_snapshot.is_some() {
-        verify_pins(&request.pins)?;
-    }
-    let mut command_argv = request.argv.clone();
-    let snapshot = request
-        .git_snapshot
-        .as_ref()
-        .map(|policy| GitSnapshotDir::prepare(policy, &mut command_argv))
-        .transpose()?;
-    let Some((program, arguments)) = command_argv.split_first() else {
+fn spawn_unix(request: &ExecRequest) -> Result<Spawned, ExecError> {
+    let Some((program, arguments)) = request.argv.split_first() else {
         return Err(ExecError::Spawn("no command".to_owned()));
     };
     let mut command = Command::new(program);
@@ -368,7 +366,7 @@ fn spawn_unix(request: &ExecRequest) -> Result<(Spawned, Option<GitSnapshotDir>)
     }
     command.envs(request.env.iter().map(|(k, v)| (k, v)));
     command.process_group(0);
-    if snapshot.is_none() {
+    if request.git_snapshot.is_none() {
         verify_pins(&request.pins)?;
     }
     verify_pins(&request.dispatch_pins)?;
@@ -382,13 +380,11 @@ fn spawn_unix(request: &ExecRequest) -> Result<(Spawned, Option<GitSnapshotDir>)
         .ok_or_else(|| ExecError::Spawn("no output pipe".to_owned()))?;
     let stderr = child.stderr.take();
     let stdin = child.stdin.take();
-    Ok(((child, stdin, stdout, stderr, group), snapshot))
+    Ok((child, stdin, stdout, stderr, group))
 }
 
-#[cfg(unix)]
 #[path = "local_host/git_snapshot.rs"]
 mod git_snapshot;
-#[cfg(unix)]
 use git_snapshot::GitSnapshotDir;
 
 #[cfg(unix)]
@@ -1847,6 +1843,67 @@ mod cancellation_tests {
         assert!(out.truncated);
         assert!(!out.stopped_at_cap);
     }
+
+    #[tokio::test]
+    async fn git_snapshot_keeps_verified_policy_after_original_files_change() {
+        let repo = GitTestRepo::new("frozen-policy").await;
+        let gitdir = repo.0.join(".git");
+        let info = gitdir.join("info/attributes");
+        std::fs::write(&info, b"sample text\n").unwrap();
+        let pin = |p: PathBuf| {
+            let path = p.to_str().unwrap().to_owned();
+            if let Some(file) = inspect_file(&path).unwrap() {
+                PathPin::FileSnapshot {
+                    path,
+                    id: file.id,
+                    sha256: sha256_hex(&file.bytes),
+                }
+            } else {
+                PathPin::Absent { path }
+            }
+        };
+        let dir = gitdir.to_str().unwrap().to_owned();
+        let policy = GitReadSnapshot {
+            git_dir: dir.clone(),
+            common_dir: dir.clone(),
+            config: pin(gitdir.join("config")),
+            worktree_config: pin(gitdir.join("config.worktree")),
+            info_attributes: pin(info.clone()),
+        };
+        let mut argv = vec!["git".to_owned(), "--git-dir".to_owned(), dir];
+        let snapshot = GitSnapshotDir::prepare(&policy, &mut argv);
+        #[cfg(windows)]
+        if snapshot.is_err() && !windows_test_can_link(&gitdir) {
+            // Hosts without the symlink privilege must reject this request before spawning.
+            assert!(matches!(snapshot, Err(ExecError::Spawn(_))));
+            return;
+        }
+        let _keep = snapshot.unwrap();
+        let frozen = Path::new(&argv[2]);
+        assert_ne!(frozen, gitdir);
+        let config = std::fs::read(gitdir.join("config")).unwrap();
+        std::fs::write(gitdir.join("config"), b"[example]\nvalue = newer\n").unwrap();
+        std::fs::write(info, b"sample -text\n").unwrap();
+        assert_eq!(std::fs::read(frozen.join("config")).unwrap(), config);
+        assert_eq!(
+            std::fs::read(frozen.join("info/attributes")).unwrap(),
+            b"sample text\n"
+        );
+    }
+
+    #[cfg(windows)]
+    fn windows_test_can_link(dir: &Path) -> bool {
+        let link = dir.join("test-symlink");
+        match std::os::windows::fs::symlink_dir(dir.join("refs"), &link) {
+            Ok(()) => {
+                std::fs::remove_dir(link).unwrap();
+                true
+            }
+            Err(error) if error.raw_os_error() == Some(1314) => false,
+            Err(error) => panic!("unexpected symlink error: {error}"),
+        }
+    }
+
     struct GitTestRepo(PathBuf);
 
     impl GitTestRepo {

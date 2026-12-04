@@ -405,6 +405,48 @@ async fn output_cap_with_exit_one_is_only_accepted_after_intentional_stop() {
 }
 
 #[tokio::test]
+async fn diff_failure_keeps_literal_read_only_request_and_bounded_stderr() {
+    let path = "file name";
+    let (exec, git, id, scope) = setup([
+        ("status", ok(b"")),
+        (
+            "status",
+            ok(format!("# branch.oid {OLD_HEAD}\0").as_bytes()),
+        ),
+        ("diff", output(128, b"", &vec![b'x'; MAX_STDERR_BYTES + 12])),
+    ]);
+    assert_eq!(
+        git.diff(&id, &scope, path, DiffScope::Head).await,
+        Err(GitError::CommandFailed {
+            code: Some(128),
+            stderr: "x".repeat(MAX_STDERR_BYTES)
+        })
+    );
+    let calls = exec.calls.lock().unwrap();
+    let diff = calls.last().unwrap();
+    assert_eq!(command(diff), ("/repo", "diff"));
+    assert!(
+        diff.argv
+            .ends_with(&[OLD_HEAD.to_owned(), "--".into(), path.into()])
+    );
+    for flag in [
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-optional-locks",
+        "--patch",
+        "--numstat",
+    ] {
+        assert!(diff.argv.iter().any(|arg| arg == flag));
+    }
+    assert!(
+        diff.env
+            .contains(&("GIT_OPTIONAL_LOCKS".into(), "0".into()))
+    );
+    assert!(diff.git_snapshot.is_some());
+    assert_eq!(diff.max_stderr, MAX_STDERR_BYTES);
+}
+
+#[tokio::test]
 async fn diff_propagates_connection_loss_and_timeout() {
     for error in [ExecError::TimedOut, ExecError::Unreachable("lost".into())] {
         let (exec, git, id, scope) = setup([

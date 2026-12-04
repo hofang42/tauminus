@@ -1638,7 +1638,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex
 }
 
-/// Git policy files to copy into a private directory before a POSIX read.
+/// Git policy files to copy into a private directory before a repository read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitReadSnapshot {
     pub git_dir: String,

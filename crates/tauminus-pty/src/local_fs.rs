@@ -35,6 +35,8 @@ mod platform;
 #[path = "local_fs/windows.rs"]
 mod platform;
 
+#[cfg(windows)]
+pub(crate) use platform::create_private_directory;
 use platform::{Located, Root};
 
 #[derive(Clone, Copy)]

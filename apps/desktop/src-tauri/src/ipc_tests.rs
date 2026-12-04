@@ -3444,6 +3444,192 @@ fn git_ipc_partial_clone_reads_do_not_fetch_missing_objects() {
 }
 
 #[test]
+fn git_ipc_commit_honors_user_signing_and_hook_policy() {
+    // Give this test its own Git user configuration without changing process
+    // environment shared by parallel tests.
+    if std::env::var_os("TAUMINUS_TEST_COMMIT_POLICY_CHILD").is_none() {
+        let (_app, scratch) = app("commit-policy-home");
+        let output = tauri::async_runtime::block_on(async {
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "ipc_tests::git_ipc_commit_honors_user_signing_and_hook_policy",
+                    "--nocapture",
+                ])
+                .env("HOME", &scratch.0)
+                .env("USERPROFILE", &scratch.0)
+                .env("XDG_CONFIG_HOME", scratch.0.join("xdg"))
+                .env("TAUMINUS_TEST_COMMIT_POLICY_CHILD", "1")
+                .output()
+                .await
+                .unwrap()
+        });
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    let (app, scratch) = app("effective-commit-policy");
+    let root = scratch.0.join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    run_test_git(&root, &["init", "--quiet"]);
+    run_test_git(&root, &["config", "user.name", "Test"]);
+    run_test_git(&root, &["config", "user.email", "test@example.org"]);
+    run_test_git(&root, &["config", "--global", "commit.gpgSign", "true"]);
+    run_test_git(
+        &root,
+        &["config", "gpg.program", "tauminus-missing-test-signer"],
+    );
+    std::fs::write(root.join("file"), b"new\n").unwrap();
+    run_test_git(&root, &["add", "file"]);
+    let id = git_test_project(&app, &root);
+    let commit = || {
+        call(
+            &app,
+            "git_commit",
+            json!({"projectId":id,"message":"policy test"}),
+        )
+    };
+    assert!(commit().is_err());
+    assert_eq!(
+        run_test_git(&root, &["for-each-ref", "refs/heads"]),
+        [] as [u8; 0]
+    );
+    run_test_git(&root, &["config", "--global", "commit.gpgSign", "false"]);
+    let hooks = scratch.0.join("shared-hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    run_test_git(
+        &root,
+        &[
+            "config",
+            "--global",
+            "core.hooksPath",
+            hooks.to_str().unwrap(),
+        ],
+    );
+    let hook = hooks.join("commit-msg");
+    std::fs::write(&hook, b"#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let error = commit().unwrap_err();
+    assert!(
+        error["message"].as_str().unwrap().contains("commit-msg"),
+        "{error}"
+    );
+    assert_eq!(
+        run_test_git(&root, &["for-each-ref", "refs/heads"]),
+        [] as [u8; 0]
+    );
+    std::fs::remove_file(hook).unwrap();
+    assert_eq!(commit().unwrap()["summary"], "policy test");
+}
+
+#[test]
+
+fn git_ipc_recreated_blob_size_is_not_patch_size() {
+    let (app, scratch) = app("large-recreated-blob");
+    let root = scratch.0.join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    run_test_git(&root, &["init", "--quiet"]);
+    let path = root.join("large.txt");
+    let original = ("1234567890".repeat(10) + "\n").repeat(24_000);
+    std::fs::write(&path, &original).unwrap();
+    run_test_git(&root, &["add", "large.txt"]);
+    run_test_git(
+        &root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    );
+    run_test_git(&root, &["rm", "--cached", "large.txt"]);
+    let id = git_test_project(&app, &root);
+    let diff = || {
+        call(
+            &app,
+            "git_diff",
+            json!({"projectId":id,"path":"large.txt","scope":"head"}),
+        )
+        .unwrap()["content"]
+            .clone()
+    };
+    assert_eq!(diff()["kind"], "empty");
+    std::fs::write(&path, format!("{original}added\n")).unwrap();
+    let result = diff();
+    assert_eq!(result["kind"], "patch");
+    assert_eq!(
+        result["stats"],
+        json!({"additions":1,"deletions":0,"binary":false})
+    );
+    std::fs::write(&path, "different\n").unwrap();
+    let result = diff();
+    assert_eq!(result["kind"], "tooLarge");
+    assert_eq!(
+        result["stats"],
+        json!({"additions":1,"deletions":24_000,"binary":false})
+    );
+}
+
+#[test]
+fn git_ipc_status_checks_changed_line_normalization() {
+    let (app, scratch) = app("worktree-normalization");
+    let root = scratch.0.join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    run_test_git(&root, &["init", "--quiet"]);
+    std::fs::write(root.join(".gitattributes"), "file -text\n").unwrap();
+    std::fs::write(root.join("file"), b"hello\r\n").unwrap();
+    run_test_git(&root, &["add", "."]);
+    run_test_git(
+        &root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    );
+    std::fs::write(root.join(".gitattributes"), "file text\n").unwrap();
+    std::fs::File::open(root.join("file"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(10))
+        .unwrap();
+    let actual = run_test_git(&root, &["status", "--porcelain"]);
+    assert!(
+        String::from_utf8(actual)
+            .unwrap()
+            .lines()
+            .any(|line| line == " M file")
+    );
+    let id = git_test_project(&app, &root);
+    let status = call(
+        &app,
+        "git_status",
+        json!({"projectId":id,"trigger":"manual"}),
+    )
+    .unwrap_err();
+    assert_eq!(status["code"], "unavailable");
+}
+
+#[test]
+
 fn git_ipc_truncated_tracked_patch_includes_stats_for_all_hunks() {
     let (app, scratch) = app("git-diff-all-stats");
     let root = scratch.0.join("repo");
