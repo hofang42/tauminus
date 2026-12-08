@@ -57,10 +57,10 @@ jobs:
         run: cargo fmt --all --check
       - name: Agent row transitions
         if: ${{ !cancelled() }}
-        run: cargo test --locked -p tauminus-app --lib agents::tests::
+        run: cargo test --locked -p tauminus-app --lib agents::tests:: -- --nocapture
       - name: Notification receiver and quiet mode
         if: ${{ !cancelled() }}
-        run: cargo test --locked -p tauminus-desktop --lib notices::agents::tests::
+        run: cargo test --locked -p tauminus-desktop --lib notices::agents::tests:: -- --nocapture
       - name: Export and compare TypeScript bindings
         if: ${{ !cancelled() }}
         run: |
