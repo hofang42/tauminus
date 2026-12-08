@@ -1,7 +1,7 @@
-name: Measure cold grammar and completion boundaries
+name: Measure automatic Markdown preview downloads
 on:
   push:
-    branches: [verify/224-parser-and-completions]
+    branches: [verify/224-preview-and-requests]
 permissions:
   contents: read
 jobs:
@@ -17,8 +17,7 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile
-      - name: Measure untouched search and complete mixed-language parsers
+      - name: Measure editor, grammar and automatic preview
         run: |
           python ci/editor224_probe.py baseline
-          python ci/editor224_completion_probe.py
           pnpm -C apps/desktop exec vitest run --project build --maxWorkers=1 src/features/editor/bundle.test.ts
