@@ -17,11 +17,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: c1767927618a3e1a3556621b9118bae44b431bb0
+          ref: d6e2c82c6fbb1fbf2ce8bc7c3d93e6dfbd371496
           persist-credentials: false
       - name: Confirm source and install desktop libraries
         run: |
-          test "$(git rev-parse HEAD)" = c1767927618a3e1a3556621b9118bae44b431bb0
+          test "$(git rev-parse HEAD)" = d6e2c82c6fbb1fbf2ce8bc7c3d93e6dfbd371496
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev
           mkdir -p apps/desktop/dist
