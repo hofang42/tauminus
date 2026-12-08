@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Windows text presentation control</title>
+<style>body { font: 16px monospace; } #sample { display: inline-block; }</style>
+<main id="host"></main>
+<script>
+async function run() {
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  const host = document.querySelector("#host");
+  const observations = new Map();
+  const observer = new PerformanceObserver(list => {
+    for (const entry of list.getEntries()) {
+      observations.set(entry.identifier, {paint: entry.paintTime, present: entry.presentationTime});
+    }
+  });
+  observer.observe({type: "element", buffered: true});
+  const trials = [];
+  let pending;
+  const tick = () => { pending = requestAnimationFrame(tick); };
+  tick();
+  try {
+    for (const [trial, mark] of [false, true, true, false].entries()) {
+      let sample = document.createElement("span");
+      sample.id = "sample";
+      sample.textContent = "line 1";
+      host.replaceChildren(sample);
+      await frame();
+      const rect = sample.getBoundingClientRect();
+      if (!document.hasFocus() || document.visibilityState !== "visible" ||
+          document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) !== sample) {
+        throw new Error("The sample must be visible in the focused WebView2 window");
+      }
+      const inputs = [];
+      for (let i = 0; i < 100; i++) {
+        await delay(37 + i % 13);
+        const expected = "x".repeat(i + 1) + "line 1";
+        const id = trial + "-" + i;
+        const start = performance.now();
+        if (mark) {
+          const next = document.createElement("span");
+          next.id = "sample";
+          next.setAttribute("elementtiming", id);
+          next.textContent = expected;
+          sample.replaceWith(next);
+          sample = next;
+        } else {
+          sample.textContent = expected;
+        }
+        await frame();
+        const firstFrame = performance.now() - start;
+        if (sample.textContent !== expected) throw new Error("Missing text in first frame");
+        await delay(0);
+        const afterFrame = performance.now() - start;
+        if (sample.textContent !== expected) throw new Error("Missing text after frame");
+        inputs.push({id, start, firstFrame, afterFrame});
+      }
+      if (mark) {
+        const deadline = performance.now() + 5000;
+        while (!observations.has(inputs.at(-1).id) && performance.now() < deadline) await delay(20);
+        for (const input of inputs) {
+          const entry = observations.get(input.id);
+          if (!entry || !(entry.present > 0) || !(entry.paint > 0)) throw new Error("Missing element timing " + input.id);
+          input.paint = entry.paint - input.start;
+          input.present = entry.present - input.start;
+        }
+      }
+      trials.push({trial, mark, inputs});
+    }
+    return {ua:navigator.userAgent, focused:document.hasFocus(), trials};
+  } finally {
+    cancelAnimationFrame(pending);
+    observer.disconnect();
+  }
+}
+window.result = run().catch(e => ({error:String(e)}));
+if (window.chrome?.webview) window.result.then(result => window.chrome.webview.postMessage(JSON.stringify(result)));
+</script>
+</html>

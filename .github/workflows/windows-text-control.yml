@@ -1,0 +1,45 @@
+name: Windows text presentation control
+on:
+  push:
+    branches: [test/224-webview-presentation-control]
+permissions:
+  contents: read
+jobs:
+  control:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and run text control
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'text-control'
+          New-Item -Type Directory -Path $out | Out-Null
+          $sdk = Join-Path $out 'sdk.zip'
+          Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4370.26/microsoft.web.webview2.1.0.4370.26.nupkg' -OutFile $sdk
+          if ((Get-FileHash $sdk).Hash -ne '1C0DACAC84B70109B3FD42F90C53A0BA942ABC3A87590D7A4E0CCD86E4A06CF4') { throw 'Unexpected SDK digest' }
+          Expand-Archive $sdk (Join-Path $out 'sdk')
+          Copy-Item "$out/sdk/lib/net462/Microsoft.Web.WebView2.Core.dll","$out/sdk/lib/net462/Microsoft.Web.WebView2.WinForms.dll","$out/sdk/runtimes/win-x64/native/WebView2Loader.dll" -Destination $out
+          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 "/out:$out/control.exe" "/r:$out/Microsoft.Web.WebView2.Core.dll" "/r:$out/Microsoft.Web.WebView2.WinForms.dll" /r:System.Windows.Forms.dll (Resolve-Path ci/bench-webview-control.cs).Path
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          & "$out/control.exe" (Resolve-Path ci/bench-webview-control.html).Path "$out/observation.json" "$out/profile"
+          if ($LASTEXITCODE -ne 0) { throw 'Window failed' }
+          $measure = Get-Content -Raw "$out/observation.json" | ConvertFrom-Json
+          if ($measure.error) { throw $measure.error }
+          if ($measure.trials.Count -ne 4) { throw 'Incomplete trials' }
+          $measure.ua
+          foreach ($trial in $measure.trials) {
+            if ($trial.inputs.Count -ne 100) { throw 'Incomplete inputs' }
+            $fields = if ($trial.mark) { 'firstFrame','afterFrame','paint','present' } else { 'firstFrame','afterFrame' }
+            foreach ($field in $fields) {
+              $values = @($trial.inputs | ForEach-Object { $_.$field } | Sort-Object)
+              Write-Host ("trial {0} {1} p95 {2:N2} ms" -f $trial.trial, $field, $values[94])
+            }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-text-presentation
+          path: ${{ runner.temp }}/text-control/observation.json
