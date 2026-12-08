@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Captured lines phone focus
+on:
+  push:
+    branches: [verify/445-captured-focus-78c33663-e7f3b5d2]
+permissions:
+  contents: read
+jobs:
+  phone:
+    name: Phone focus on ${{ matrix.pr }}
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        include:
+          - pr: 450
+            revision: 78c33663f953f4303426a5367d9a463e34e12a3c
+          - pr: 451
+            revision: e7f3b5d29e5e9cb92e321fa2f0a4ebe3c9dba837
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - name: Verify the source commit
+        run: test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Verify Close focus, Enter dismissal and terminal focus at 480 px
+        run: pnpm exec playwright test triggers.spec.ts --grep 'closing captured lines on a phone dismisses the sheet and focuses the terminal' --workers=1 --retries=0 --reporter=list
