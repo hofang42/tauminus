@@ -244,7 +244,17 @@ export async function editorBenchmark(
     }
     const unifiedMs = await diffOpen(host, false);
     const splitMs = await diffOpen(host, true);
-    return { openMs, keys, typing, cat, unifiedMs, splitMs, keyPhases };
+    // The report travels as one hex-encoded shell command, including on cmd.exe.
+    // Retain the p95 observation and aggregate phases without exceeding its input limit.
+    const ordered = keyPhases.toSorted((a, b) => a.total - b.total);
+    const atP95 = ordered[Math.ceil(ordered.length * 0.95) - 1];
+    const phases = {
+      dispatch: summarize(keyPhases.map((sample) => sample.dispatch)),
+      frame: summarize(keyPhases.map((sample) => sample.frame)),
+      post: summarize(keyPhases.map((sample) => sample.post)),
+      atP95,
+    };
+    return { openMs, keys, typing, cat, unifiedMs, splitMs, phases };
   } finally {
     host.remove();
   }
