@@ -173,6 +173,14 @@ export async function editorBenchmark(
       cat?: Awaited<ReturnType<typeof frameWindow>>;
       unifiedMs?: number;
       splitMs?: number;
+      phaseControl?: {
+        readyByReturn: number;
+        readyByMicrotask: number;
+        readyByFirstFrame: number;
+        messageP95: number;
+        neutralFrameP95: number;
+        atP95: Record<string, number | boolean>;
+      };
       errors: string[];
     } = { errors: [] };
     try {
@@ -205,6 +213,17 @@ export async function editorBenchmark(
       results.openMs = shown - arrived;
       view.focus();
       const latencies: number[] = [];
+      const samples: {
+        total: number;
+        dispatch: number;
+        syncReady: boolean;
+        microReady: boolean;
+        micro: number;
+        firstReady: boolean;
+        first: number;
+        delivered: number;
+      }[] = [];
+      const neutralFrames: number[] = [];
       results.typing = await frameWindow(async () => {
         let prefix = "";
         for (let i = 0; i < 100; i++) {
@@ -212,16 +231,95 @@ export async function editorBenchmark(
           await delay(37 + (i % 13));
           prefix += "x";
           const expected = prefix + "line 1";
+          const check = () =>
+            view.state.doc.line(1).text === expected && line()?.textContent === expected;
           const start = performance.now();
           if (!document.execCommand("insertText", false, "x")) throw new Error("Text input failed");
-          // oxlint-disable-next-line no-await-in-loop -- wait for this edit in both document and viewport
-          const end = await painted(
-            () => view.state.doc.line(1).text === expected && line()?.textContent === expected,
-          );
+          const dispatch = performance.now() - start;
+          const syncReady = check();
+          let microReady = false;
+          let micro = NaN;
+          queueMicrotask(() => {
+            microReady = check();
+            micro = performance.now() - start;
+          });
+          let firstReady = false;
+          let first = NaN;
+          const afterFrame = new Promise<number>((resolve) => {
+            requestAnimationFrame(() => {
+              first = performance.now() - start;
+              firstReady = check();
+              const channel = new MessageChannel();
+              channel.port1.addEventListener(
+                "message",
+                () => {
+                  const at = check() ? performance.now() - start : NaN;
+                  channel.port1.close();
+                  channel.port2.close();
+                  resolve(at);
+                },
+                { once: true },
+              );
+              channel.port1.start();
+              channel.port2.postMessage(0);
+            });
+          });
+          // Keep the original receiver checks and timer as the workload's gate.
+          // oxlint-disable-next-line no-await-in-loop -- sample after the completed display update
+          const end = await painted(check);
+          // oxlint-disable-next-line no-await-in-loop -- pair both observers with this same edit
+          const delivered = await afterFrame;
+          samples.push({
+            total: end - start,
+            dispatch,
+            syncReady,
+            microReady,
+            micro,
+            firstReady,
+            first,
+            delivered,
+          });
           latencies.push(end - start);
         }
       });
       results.keys = summarize(latencies);
+      // Control the cost of waiting for a displayed DOM mutation without CodeMirror input.
+      const marker = document.createElement("span");
+      Object.assign(marker.style, { position: "absolute", top: "0", right: "0", zIndex: "20" });
+      marker.textContent = "ready";
+      host.append(marker);
+      try {
+        const bounds = marker.getBoundingClientRect();
+        if (
+          document.elementFromPoint(
+            bounds.left + bounds.width / 2,
+            bounds.top + bounds.height / 2,
+          ) !== marker
+        )
+          throw new Error("The neutral control is not visible");
+        await frameWindow(async () => {
+          for (let i = 0; i < 100; i++) {
+            // oxlint-disable-next-line no-await-in-loop -- preserve the standard input pacing
+            await delay(37 + (i % 13));
+            const next = String(i);
+            const start = performance.now();
+            marker.textContent = next;
+            // oxlint-disable-next-line no-await-in-loop -- same completed-frame observer as each editor input
+            neutralFrames.push((await painted(() => marker.textContent === next)) - start);
+          }
+        });
+      } finally {
+        marker.remove();
+      }
+      const atP95 = samples.toSorted((a, b) => a.total - b.total)[94]!;
+      results.phaseControl = {
+        readyByReturn: samples.filter((s) => s.syncReady).length,
+        readyByMicrotask: samples.filter((s) => s.microReady).length,
+        readyByFirstFrame: samples.filter((s) => s.firstReady).length,
+        messageP95: summarize(samples.map((s) => s.delivered)).p95,
+        neutralFrameP95: summarize(neutralFrames).p95,
+        atP95,
+      };
       let renders = 0;
       const listener = neighbour.terminal.onRender(() => {
         renders++;
