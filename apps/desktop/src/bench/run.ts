@@ -622,6 +622,10 @@ export async function finishBenchmark(
         summaries.push({
           trial: index,
           isolated,
+          neighbourDomRows:
+            neighbour.terminal.element?.querySelectorAll(".xterm-rows > div").length,
+          neighbourCanvases:
+            neighbour.terminal.element?.querySelectorAll(".xterm-screen canvas").length,
           keys: trial.keys,
           typing: trial.typing,
           cat: trial.cat,
