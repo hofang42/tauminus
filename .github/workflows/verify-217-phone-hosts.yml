@@ -1,0 +1,70 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Phone Hosts verification
+on:
+  push:
+    branches: [verify/217-edef606d]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: edef606d70885ca48039f3c2061dcf682ff3eb5a
+          persist-credentials: false
+      - name: Confirm source
+        run: test "$(git rev-parse HEAD)" = edef606d70885ca48039f3c2061dcf682ff3eb5a
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - name: Install frontend dependencies
+        id: install
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium
+        id: chromium
+        run: pnpm -C apps/desktop exec playwright install --with-deps chromium
+      - name: Typecheck both desktop projects
+        run: pnpm -C apps/desktop typecheck
+      - name: Build E2E frontend
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm -C apps/desktop exec vite build --mode e2e
+      - name: Chromium components
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        run: >-
+          pnpm -C apps/desktop exec vitest run --project browser --maxWorkers=1
+          Root.test.tsx PhoneFrame.test.tsx HostsPanel.test.tsx PhoneHeader.test.tsx
+          AddHostDialog.test.tsx Inspector.test.tsx src/design/Dialog.test.tsx AgentsRegion.test.tsx
+      - name: Phone, layout and preview workflows
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        run: >-
+          pnpm -C apps/desktop exec playwright test --workers=1 --timeout=180000
+          e2e/phone-hosts.spec.ts e2e/phone-header.spec.ts e2e/phone-frame.spec.ts
+          e2e/layout.spec.ts:40 e2e/layout.spec.ts:89 e2e/layout.spec.ts:103 e2e/layout.spec.ts:128
+          e2e/preview.spec.ts
+      - name: Compact dialogs
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        run: pnpm -C apps/desktop exec playwright test e2e/design-primitives.spec.ts --grep Dialog --workers=1 --timeout=180000
+      - name: Repository web gate
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: cargo xtask web
+      - name: Install native build libraries
+        id: native
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev
+      - name: Notification acknowledgement regression
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          cargo test --locked --package tauminus-desktop --lib only_the_acknowledged_result_cancels_the_pending_notice | tee "$RUNNER_TEMP/phone-hosts-native.log"
+          grep -Fq 'test result: ok. 1 passed; 0 failed' "$RUNNER_TEMP/phone-hosts-native.log"
