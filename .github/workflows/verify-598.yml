@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-598-ff4580cd7245c5d619992a65463696f05923ee49
+  group: verify-598-197cd31312a0176c52842500cdab719565ae3ad4
   cancel-in-progress: false
 jobs:
   linux:
@@ -20,11 +20,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ff4580cd7245c5d619992a65463696f05923ee49
+          ref: 197cd31312a0176c52842500cdab719565ae3ad4
           persist-credentials: false
       - name: Verify immutable source
         run: |
-          test "$(git rev-parse HEAD)" = "ff4580cd7245c5d619992a65463696f05923ee49"
+          test "$(git rev-parse HEAD)" = "197cd31312a0176c52842500cdab719565ae3ad4"
           test -z "$(git status --porcelain)"
           git show -s --format='%H %P %s'
           df -h .
@@ -74,6 +74,7 @@ jobs:
           run_one tauminus-app the_partial_file_is_private_exclusive_and_named_at_random --lib
           run_one tauminus-ssh published_download_attempts_both_record_removals_and_preserves_earlier_warnings --lib
           run_one tauminus-app smart_answer_rechecks_the_question_at_the_receiving_writer_and_spends_it_once --lib
+          run_one tauminus-app sync_preferences_read_legacy_keys_and_preserve_each_choice_on_save --lib
           test -x /usr/sbin/sshd
           run_one tauminus-ssh a_disconnected_agent_upload_needs_a_new_selection_on_the_new_connection --test sftp
       - name: Compile the desktop client with its benchmark bridge
@@ -119,5 +120,5 @@ jobs:
           DESKTOP_CLIPPY: ${{ steps.desktop_clippy.outcome }}
           CI: ${{ steps.ci.outcome }}
         run: |
-          echo "Source ff4580cd7245c5d619992a65463696f05923ee49, deps=$DEPS, web_setup=$WEB, focused=$FOCUSED, desktop=$DESKTOP, desktop_clippy=$DESKTOP_CLIPPY, cargo_xtask_ci=$CI"
+          echo "Source 197cd31312a0176c52842500cdab719565ae3ad4, deps=$DEPS, web_setup=$WEB, focused=$FOCUSED, desktop=$DESKTOP, desktop_clippy=$DESKTOP_CLIPPY, cargo_xtask_ci=$CI"
           test "$DEPS" = success && test "$WEB" = success && test "$FOCUSED" = success && test "$DESKTOP" = success && test "$DESKTOP_CLIPPY" = success && test "$CI" = success
