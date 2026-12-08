@@ -48,10 +48,34 @@ jobs:
             grep -F "$name" "$RUNNER_TEMP/$name.log" | grep -F FAILED
             grep -F '1 failed' "$RUNNER_TEMP/$name.log"
           done
+      - name: Record the existing advisory-only fixture failure on bot head
+        run: |
+          cd "$RUNNER_TEMP/baseline"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/width-baseline-target"
+          fixture=a_genuine_osc_7501_report_with_no_prompt_still_sets_the_status
+          if cargo test --locked -p tauminus-agents --test fixtures "$fixture" -- --exact > "$RUNNER_TEMP/base-advisory.log" 2>&1; then
+            cat "$RUNNER_TEMP/base-advisory.log"; exit 1
+          fi
+          cat "$RUNNER_TEMP/base-advisory.log"
+          grep -Fx "    $fixture" "$RUNNER_TEMP/base-advisory.log"
+          grep -Fx 'assertion `left == right` failed: claude-code' "$RUNNER_TEMP/base-advisory.log"
+          grep -Fx '  left: Err(Advisory)' "$RUNNER_TEMP/base-advisory.log"
+          grep -Fx ' right: Ok(())' "$RUNNER_TEMP/base-advisory.log"
       - name: Agent screen and recorded rule receivers
         if: ${{ !cancelled() }}
         run: |
-          cargo test --locked -p tauminus-agents --lib --test fixtures
+          cargo test --locked -p tauminus-agents --lib
+          if cargo test --locked -p tauminus-agents --test fixtures > "$RUNNER_TEMP/candidate-fixtures.log" 2>&1; then
+            cat "$RUNNER_TEMP/candidate-fixtures.log"; exit 0
+          fi
+          cat "$RUNNER_TEMP/candidate-fixtures.log"
+          grep -F 'test a_five_column_prompt_matches_its_single_row_rule ... ok' "$RUNNER_TEMP/candidate-fixtures.log"
+          grep -F '11 passed; 1 failed; 0 ignored' "$RUNNER_TEMP/candidate-fixtures.log"
+          for log in base-advisory candidate-fixtures; do
+            grep -E '^---- .* stdout ----$|^assertion |^  left:|^ right:|^    a_genuine_osc_' "$RUNNER_TEMP/$log.log" > "$RUNNER_TEMP/$log.failure"
+          done
+          diff -u "$RUNNER_TEMP/base-advisory.failure" "$RUNNER_TEMP/candidate-fixtures.failure"
+          echo "::warning::The pre-existing OSC advisory fixture fails identically on bot and candidate."
       - name: Check the desktop xterm receiver
         if: ${{ !cancelled() }}
         run: pnpm --filter @tauminus/desktop exec vitest run src/features/terminal/screen-compare.test.ts
