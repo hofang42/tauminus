@@ -209,7 +209,11 @@ def measure(binary, xtask, out, scratch, report):
     def digest(path):
         with path.open("rb") as stream:
             return hashlib.sha256(stream.read()).hexdigest()
-    report["downloadVerified"] = destination.is_file() and digest(payload) == digest(destination)
+    source_digest = digest(payload)
+    received_digest = digest(destination) if destination.is_file() else None
+    report["transferDigest"] = {"source": source_digest, "received": received_digest,
+                                "bytes": payload.stat().st_size}
+    report["downloadVerified"] = source_digest == received_digest
 
 
 def main():
@@ -221,7 +225,10 @@ def main():
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     report = {"samples": []}
-    with tempfile.TemporaryDirectory(prefix="tauminus-mixed-") as temp:
+    depth = os.environ.get("TAUMINUS_BENCH_HISTORY_DEPTH")
+    if depth not in ("1000", "10000"):
+        raise RuntimeError("Set the diagnostic history depth explicitly")
+    with tempfile.TemporaryDirectory(prefix=f"tauminus-mixed-{depth}-") as temp:
         try:
             measure(args.binary.resolve(strict=True), args.xtask.resolve(strict=True), out, Path(temp), report)
             report["failed"] = check(report)

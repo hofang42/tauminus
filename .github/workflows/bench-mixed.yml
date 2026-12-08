@@ -39,19 +39,27 @@ jobs:
           pnpm exec vite build --mode bench-mixed
           cd ../..
           cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol -p xtask
-      - name: Measure the desktop with only loopback networking
+      - name: Compare retained history in ABBA order with one binary
         env:
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
         run: |
-          sudo --preserve-env=WEBKIT_DISABLE_DMABUF_RENDERER unshare --net bash -eu -c '
-            ip link set lo up
-            exec runuser -u "$1" -- xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
-              python3 -B ci/bench_mixed.py target/release/tauminus-desktop target/release/xtask mixed-out
-          ' bash "$(id -un)"
+          set -eu
+          mkdir mixed-out
+          { git rev-parse HEAD; sha256sum target/release/tauminus-desktop target/release/xtask apps/desktop/node_modules/@xterm/xterm/lib/xterm.mjs; getconf CLK_TCK; } > mixed-out/provenance.txt
+          result=0
+          for round in reference-1 candidate-1 candidate-2 reference-2; do
+            case "$round" in reference-*) export TAUMINUS_BENCH_HISTORY_DEPTH=10000 ;; *) export TAUMINUS_BENCH_HISTORY_DEPTH=1000 ;; esac
+            sudo --preserve-env=WEBKIT_DISABLE_DMABUF_RENDERER,TAUMINUS_BENCH_HISTORY_DEPTH unshare --net bash -eu -c '
+              ip link set lo up
+              exec runuser -u "$1" -- xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+                python3 -B ci/bench_history_resources.py target/release/tauminus-desktop target/release/xtask "$2"
+            ' bash "$(id -un)" "mixed-out/$round" || result=1
+          done
+          exit "$result"
       - name: Keep timestamps, measurements and logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mixed-load-linux
+          name: mixed-load-linux-history-depth-abba
           path: mixed-out
           if-no-files-found: ignore

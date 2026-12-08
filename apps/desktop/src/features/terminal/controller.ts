@@ -317,6 +317,9 @@ function plainModes(terminal: Terminal): string {
 
 export class TerminalController {
   readonly terminal: Terminal;
+  get benchmarkSessionBytes(): readonly [number, number] {
+    return [this.#sessionWritten, this.#sessionParsed];
+  }
   /** Set only on the quiet pane while the terminal benchmark measures a probe. */
   benchmarkOutput:
     | {

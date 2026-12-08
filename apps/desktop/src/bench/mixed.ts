@@ -77,6 +77,18 @@ export async function mixedLoad<T>(
       throw new Error("A mixed-load terminal was lost or replaced");
   };
   verifyPanes();
+  const depth = Number(/\/tauminus-mixed-(1000|10000)-[\w-]+\/home$/.exec(home)?.[1]);
+  if (depth !== 1000 && depth !== 10000) throw new Error("Missing history depth for diagnostic");
+  const targets = panes.slice(0, 3);
+  for (const p of targets) p.terminal.options.scrollback = depth;
+  const history: number[][] = [];
+  function observeHistory() {
+    history.push([now(), ...targets.flatMap((p) => {
+      const b = p.terminal.buffer.active;
+      return [p.terminal.options.scrollback ?? -1, p.terminal.cols, p.terminal.rows, b.length, b.baseY, b.viewportY, ...p.benchmarkSessionBytes];
+    })]);
+  }
+  observeHistory();
   const baselineStart = now();
   await sleep(6500);
   const baseline = [baselineStart, now()];
@@ -171,6 +183,7 @@ export async function mixedLoad<T>(
           `Lost Working agent or active transfer: ${JSON.stringify(current?.status)}`,
         );
       overlap.push([now(), outputBytes, current.done, Number(flooding()), ...writes, ...renders]);
+      observeHistory();
     };
     // Keep sampling owned by this workload, including when a flood or an observation fails.
     const observation = new AbortController();
@@ -208,7 +221,22 @@ export async function mixedLoad<T>(
     } while (now() < finishBy);
     if (row?.status.kind !== "completed")
       throw new Error(`Download failed: ${JSON.stringify(row?.status)}`);
-    return { panes: original, baseline, agent, transfer, scenario, overlap };
+    observeHistory();
+    const retained = targets.map((p) => {
+      const b = p.terminal.buffer.normal;
+      let yes = 0;
+      let wrapped = 0;
+      let markers = 0;
+      for (let i = 0; i < b.length; i++) {
+        const line = b.getLine(i);
+        const text = line?.translateToString(true);
+        if (text === "y") yes++;
+        if (line?.isWrapped) wrapped++;
+        if (text?.startsWith("flood-done mixed ")) markers++;
+      }
+      return { rows: b.length, yes, wrapped, markers };
+    });
+    return { panes: original, baseline, agent, transfer, scenario, overlap, depth, history, retained };
   } finally {
     try {
       if (transfer !== undefined) await files.cancel(transfer);
