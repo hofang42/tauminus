@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Compartment, type Extension } from "@codemirror/state";
+import type * as SearchModule from "@codemirror/search";
 import {
   type EditorView,
   ViewPlugin,
@@ -10,7 +11,7 @@ import {
   logException,
 } from "@codemirror/view";
 
-type Search = typeof import("@codemirror/search");
+type Search = typeof SearchModule;
 type Open = "openSearchPanel" | "findNext" | "findPrevious" | "gotoLine";
 type Select = "selectNextOccurrence" | "selectSelectionMatches";
 
@@ -38,6 +39,7 @@ export function documentSearch(
       command: Open | Select | undefined;
       submit: "next" | "previous" | undefined;
       readonly view: EditorView;
+      readonly listeners = new AbortController();
 
       constructor(view: EditorView) {
         this.view = view;
@@ -113,15 +115,19 @@ export function documentSearch(
           view.dom.prepend(field);
           field.focus();
           field.select();
-          field.onkeydown = (event) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              this.cancel();
-            } else if (event.key === "Enter" && !event.isComposing) {
-              event.preventDefault();
-              this.submit = event.shiftKey ? "previous" : "next";
-            }
-          };
+          field.addEventListener(
+            "keydown",
+            (event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                this.cancel();
+              } else if (event.key === "Enter" && !event.isComposing) {
+                event.preventDefault();
+                this.submit = event.shiftKey ? "previous" : "next";
+              }
+            },
+            { signal: this.listeners.signal },
+          );
         }
         this.start();
         return true;
@@ -136,6 +142,7 @@ export function documentSearch(
       }
       destroy() {
         this.alive = false;
+        this.listeners.abort();
         this.input?.remove();
       }
     },

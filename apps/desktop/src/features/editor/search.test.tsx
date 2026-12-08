@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { EditorState } from "@codemirror/state";
+import type * as SearchModule from "@codemirror/search";
 import { EditorView } from "@codemirror/view";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
 import { documentSearch } from "./search.ts";
 
-type Search = typeof import("@codemirror/search");
+type Search = typeof SearchModule;
 const views: EditorView[] = [];
 
 function setup() {
@@ -16,7 +17,7 @@ function setup() {
   const pending = new Promise<Search>((done) => {
     resolve = done;
   });
-  const load = vi.fn(() => pending);
+  const load = vi.fn<() => Promise<Search>>(() => pending);
   const createState = (doc: string) =>
     EditorState.create({ doc, extensions: documentSearch(load) });
   const view = new EditorView({ parent: document.body, state: createState("apple pear apple") });
