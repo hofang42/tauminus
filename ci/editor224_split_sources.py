@@ -43,14 +43,13 @@ p=path("html");s=p.read_text()
 data,s=split(s,"const Targets =", "const jsonParser =")
 events,data=split(data,"const eventAttributes =", "for (let a of eventAttributes)")
 helper,data=split(data,"function elementName(", "function findParentElement(")
-common = "import {eventAttributes,elementName} from './html-common.js';\n"
+common = events+helper+"\n"
 grammar=replace(s,"const jsonParser =",common+"\nconst jsonParser =")
 grammar=replace(grammar,"autocomplete: htmlCompletionSourceWith(config)","autocomplete: context => (complete ??= import('./completion.js').then(m => m.htmlCompletionSourceWith(config))).then(source => source(context))")
 grammar=replace(grammar,'    let dialect = "", wrap;', '    let complete, dialect = "", wrap;')
 a=grammar.rindex('export {'); ex=grammar[a:]; print(ex)
 grammar=grammar[:a]+ex.replace('htmlCompletionSource, htmlCompletionSourceWith, ','')+"\nexport {htmlCompletionSource, htmlCompletionSourceWith} from './completion.js';"
 write_modules("html",grammar,"import {syntaxTree} from '@codemirror/language'; "+common+data+"\nexport {htmlCompletionSource,htmlCompletionSourceWith};")
-p.with_name("html-common.js").write_text(events+helper+"\nexport {eventAttributes,elementName};")
 
 p=path("markdown");s=p.read_text().replace("markdownLanguage.isActiveAt(", "commonmarkLanguage.isActiveAt(")
 s=replace(s,"function htmlTagCompletion(context) {","async function htmlTagCompletion(context) {")

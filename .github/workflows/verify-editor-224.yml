@@ -34,3 +34,13 @@ jobs:
         if: always()
         run: |
           node apps/desktop/editor224-journeys.mjs
+      - name: Measure reusing the Markdown parser for preview
+        if: always()
+        run: |
+          cp ci/editor224_shared_preview.ts apps/desktop/src/features/editor/markdown-preview.ts
+          mkdir -p apps/desktop/node_modules/@lezer
+          ln -s "$(realpath node_modules/.pnpm/@lezer+markdown@*/node_modules/@lezer/markdown)" apps/desktop/node_modules/@lezer/markdown
+          pnpm -C apps/desktop exec vitest run --project build --maxWorkers=1 src/features/editor/bundle.test.ts
+      - name: Verify shared parser browser requests
+        if: always()
+        run: node apps/desktop/editor224-journeys.mjs
