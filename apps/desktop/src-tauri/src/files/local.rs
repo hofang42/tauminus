@@ -122,10 +122,12 @@ pub(super) async fn apply_change(
                 #[cfg(unix)]
                 {
                     use nix::sys::stat::{FchmodatFlags, Mode, fchmodat};
+                    #[cfg(not(target_os = "linux"))]
+                    let mode = mode.try_into().map_err(invalid)?;
                     fchmodat(
                         None,
                         Path::new(checked(&path)?),
-                        Mode::from_bits_truncate(mode.try_into().map_err(invalid)?),
+                        Mode::from_bits_truncate(mode),
                         FchmodatFlags::NoFollowSymlink,
                     )
                     .map_err(std::io::Error::from)
@@ -306,13 +308,14 @@ pub(crate) async fn transfer_pick<R: tauri::Runtime>(
 /// Queues a local file through the same anchored reader used for project downloads.
 #[tauri::command]
 #[specta::specta]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri injects command state")]
 pub(crate) fn transfer_local(
     files: State<'_, Arc<Files>>,
     project_files: State<'_, Arc<ProjectFiles>>,
-    path: String,
-    into: String,
+    path: &str,
+    into: &str,
 ) -> Result<u32, CommandError> {
-    transfer_local_file(&files, &project_files, &path, &into, None)
+    transfer_local_file(&files, &project_files, path, into, None)
 }
 
 pub(super) fn transfer_local_file(
@@ -349,7 +352,7 @@ pub(super) fn transfer_local_file(
 }
 
 /// Native listings carry canonical Win32 paths. Convert only ordinary disk
-/// and UNC roots; every resulting component still goes through HostPath.
+/// and UNC roots; every resulting component still goes through `HostPath`.
 #[cfg(any(windows, test))]
 pub(super) fn windows_transfer_root(path: &str) -> Result<HostPath, CommandError> {
     let Some(verbatim) = path.strip_prefix(r"\\?\") else {

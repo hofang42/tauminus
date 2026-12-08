@@ -74,6 +74,24 @@ fn file_errors_map_to_stable_codes() {
 }
 
 #[test]
+fn replacement_versions_require_all_32_digest_bytes_in_order() {
+    const DIGEST: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191A1B1C1D1E1F";
+    let parse = |digest: &str| {
+        FileVersionSpec {
+            digest: digest.to_owned(),
+            size: "42".into(),
+            modified: None,
+            mode: None,
+        }
+        .parse()
+    };
+    let expected: [u8; 32] = std::array::from_fn(|index| u8::try_from(index).unwrap());
+    assert_eq!(parse(DIGEST).unwrap().digest, expected);
+    assert!(parse(&DIGEST[1..]).is_err());
+    assert!(parse(&DIGEST.replace("1F", "GG")).is_err());
+}
+
+#[test]
 fn local_transfer_accepts_only_ordinary_verbatim_windows_roots() {
     for (native, ordinary) in [
         (r"\\?\C:\Work", r"C:\Work"),
@@ -112,8 +130,8 @@ fn a_local_file_copies_between_paths_returned_by_native_listings() {
         let id = local::transfer_local(
             app.state(),
             app.state(),
-            path.to_str().unwrap().into(),
-            destination.path,
+            path.to_str().unwrap(),
+            &destination.path,
         )
         .unwrap();
         let files = app.state::<Arc<Files>>();
@@ -573,8 +591,8 @@ fn a_nonempty_readonly_folder_finishes_after_its_child_retries() {
         let file = local::transfer_local(
             app.state(),
             app.state(),
-            child.to_str().unwrap().into(),
-            work.to_str().unwrap().into(),
+            child.to_str().unwrap(),
+            work.to_str().unwrap(),
         )
         .unwrap();
         files.pause(u64::from(folder)).unwrap();
