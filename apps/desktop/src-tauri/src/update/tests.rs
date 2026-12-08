@@ -64,11 +64,11 @@ mod signed {
     use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 
     use super::super::{
-        CommandError, ErrorCode, PostponedOutcome, ReadyUpdate, StagedManifest, StartupError,
-        Updates, WATCH, apply_postponed_from_dir, apply_postponed_with_verifier, download,
-        install_with_options, is_newer_version, persist_staged_files, postpone_ready,
-        recheck_staged_without_launching, retry_recovered_update, update_check, update_install,
-        update_restart, update_version, windows_installer_command,
+        CommandError, ErrorCode, PostponedOutcome, ReadyUpdate, STALL, StagedManifest,
+        StartupError, Updates, WATCH, apply_postponed_from_dir, apply_postponed_with_verifier,
+        download_with_timeouts, install_with_options, is_newer_version, persist_staged_files,
+        postpone_ready, recheck_staged_without_launching, retry_recovered_update, update_check,
+        update_install, update_restart, update_version, windows_installer_command,
     };
 
     /// A bundle and its signatures, made with the test key in
@@ -97,6 +97,14 @@ mod signed {
     /// over HTTP on 127.0.0.1 until the test process ends. Returns the
     /// `latest.json` URL.
     fn serve(bundle: Vec<u8>, signature: &str) -> String {
+        serve_with_bundle_hook(bundle, signature, || {})
+    }
+
+    fn serve_with_bundle_hook(
+        bundle: Vec<u8>,
+        signature: &str,
+        mut before_bundle: impl FnMut() + Send + 'static,
+    ) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let latest = json!({
@@ -120,6 +128,7 @@ mod signed {
                 let body = if request.starts_with(b"GET /latest.json ") {
                     &latest
                 } else {
+                    before_bundle();
                     &bundle
                 };
                 let head = format!(
@@ -177,10 +186,7 @@ mod signed {
             .pending
             .take()
             .unwrap();
-        download(update, Channel::new(|_| Ok(())))
-            .await
-            .map(|(_, bytes)| bytes)
-            .map_err(|(_, err)| err)
+        download_with_timeouts(&update, Channel::new(|_| Ok(())), STALL, WATCH).await
     }
 
     /// Why the bundle was not handed on; a bundle that was fails the test.
@@ -399,6 +405,15 @@ mod signed {
             |manifest, bytes| {
                 assert_eq!(manifest.version, "99.0.0");
                 assert!(!manifest.postponed);
+                let persisted: StagedManifest = serde_json::from_slice(
+                    &std::fs::read(staging_dir.join("staged.json")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(&persisted, manifest);
+                assert_eq!(
+                    std::fs::read(staging_dir.join(&persisted.bundle_file)).unwrap(),
+                    bytes
+                );
                 applied_bytes = Some(bytes.to_vec());
                 Ok(())
             },
@@ -1217,59 +1232,23 @@ mod signed {
         let _ = std::fs::remove_dir_all(&staging_dir);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn stalled_download_preserves_pending_for_retry_without_recheck() {
         let bundle = fixture("bundle");
         let signature = text("bundle-99.0.0.sig");
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let latest = json!({
-            "version": "99.0.0",
-            "notes": "",
-            "pub_date": "2026-10-27T00:00:00Z",
-            "platforms": {
-                "tauminus-test": { "url": format!("{base}/bundle"), "signature": signature },
-            },
-        })
-        .to_string()
-        .into_bytes();
         let bundle_attempts = Arc::new(AtomicUsize::new(0));
         let attempts_server = Arc::clone(&bundle_attempts);
-        let bundle_server = bundle.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
-                let mut request = Vec::new();
-                let mut byte = [0u8; 1];
-                while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
-                    request.push(byte[0]);
-                }
-                if request.starts_with(b"GET /latest.json ") {
-                    let head = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        latest.len()
-                    );
-                    let _ = stream.write_all(head.as_bytes());
-                    let _ = stream.write_all(&latest);
-                } else {
-                    let attempt = attempts_server.fetch_add(1, Ordering::SeqCst);
-                    if attempt == 0 {
-                        // First attempt stalls without sending any bytes.
-                        std::thread::sleep(Duration::from_secs(2));
-                    } else {
-                        let head = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            bundle_server.len()
-                        );
-                        let _ = stream.write_all(head.as_bytes());
-                        let _ = stream.write_all(&bundle_server);
-                    }
-                }
+        let (first_get, observed_get) = std::sync::mpsc::channel();
+        let (release_first, stalled) = std::sync::mpsc::channel();
+        let endpoint = serve_with_bundle_hook(bundle, &signature, move || {
+            if attempts_server.fetch_add(1, Ordering::SeqCst) == 0 {
+                first_get.send(()).unwrap();
+                // Keep the first response pending until the watchdog returns.
+                let _ = stalled.recv();
             }
         });
-
         let mut settings = app_settings();
-        settings["endpoints"] = json!([format!("{base}/latest.json")]);
+        settings["endpoints"] = json!([endpoint]);
         settings["pubkey"] = json!(text("signer.key.pub").trim());
         let mut context = mock_context(noop_assets());
         context
@@ -1292,16 +1271,26 @@ mod signed {
             .unwrap();
         assert_eq!(found.update.map(|v| v.version).as_deref(), Some("99.0.0"));
 
-        // First download stalls and is aborted by the watchdog.
-        let err = install_with_options(
-            &app.state::<Updates>(),
-            Channel::new(|_| Ok(())),
-            Duration::from_millis(120),
-            Duration::from_millis(25),
-            true,
-        )
-        .await
-        .expect_err("stalled download must fail");
+        // The blocking receiver keeps Tokio's paused clock from advancing until
+        // the server sees the first GET. Then run the watchdog on real time.
+        tokio::time::pause();
+        let first_request =
+            tokio::task::spawn_blocking(move || observed_get.recv_timeout(Duration::from_secs(10)));
+        let updates = app.state::<Updates>();
+        let (attempt, ()) = tokio::join!(
+            install_with_options(
+                &updates,
+                Channel::new(|_| Ok(())),
+                Duration::from_millis(120),
+                Duration::from_millis(25),
+                true,
+            ),
+            async {
+                first_request.await.unwrap().expect("first bundle GET");
+                tokio::time::resume();
+            },
+        );
+        let err = attempt.expect_err("stalled download must fail");
         assert_eq!(err.code, ErrorCode::ConnectFailed);
         assert!(err.message.contains("download stopped"), "{}", err.message);
         {
@@ -1313,6 +1302,8 @@ mod signed {
             );
             assert!(state.ready.is_none());
         }
+
+        release_first.send(()).unwrap();
 
         // Retry succeeds WITHOUT calling update_check again.
         install_with_options(
