@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Native quiet-pane idle echo control for 429
+on:
+  push:
+    branches: [verify/429-idle-echo-control-b856fff8]
+permissions:
+  contents: read
+jobs:
+  control:
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        renderer: [auto, dom]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build the benchmark frontend
+        env:
+          VITE_TAUMINUS_BENCH: "1"
+          VITE_TAUMINUS_IDLE_ECHO_CONTROL: "1"
+          VITE_TAUMINUS_RENDERER: ${{ matrix.renderer }}
+        run: cd apps/desktop && pnpm install --frozen-lockfile && pnpm exec vite build
+      - name: Build the same native terminal and fixtures
+        run: >-
+          cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol,bench-session-load,bench-terminal-trace
+          && cargo build --release --locked -p xtask
+      - name: Run the calibrated quiet-pane control with the other three panes idle
+        env:
+          TAUMINUS_IDLE_ECHO_CONTROL: "1"
+        run: bash ci/bench.sh target/release/tauminus-desktop target/release bench-out
+      - name: Keep the native trace, timing notes and display report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: idle-echo-macos-26-intel-${{ matrix.renderer }}
+          path: bench-out
+          if-no-files-found: error

@@ -110,4 +110,8 @@ if [ ! -s "$out/report.json" ]; then
   tail -50 "$out/app.log" >&2
   exit 1
 fi
-python3 "$(dirname "$0")/bench_summary.py" "$out" --require-animated-spinner
+if [ "${TAUMINUS_IDLE_ECHO_CONTROL:-}" = 1 ]; then
+  python3 "$(dirname "$0")/check_idle_echo_control.py" "$out"
+else
+  python3 "$(dirname "$0")/bench_summary.py" "$out" --require-animated-spinner
+fi

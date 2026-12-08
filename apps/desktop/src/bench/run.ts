@@ -496,6 +496,34 @@ async function measure(
   await sleep(1000);
 
   const results: ScenarioResult[] = [];
+  if (import.meta.env["VITE_TAUMINUS_IDLE_ECHO_CONTROL"] === "1") {
+    for (let round = 1; round <= 3; round++) {
+      let until = 0;
+      // The identical quiet-pane key and calibration run while the other PTYs are idle.
+      // oxlint-disable-next-line no-await-in-loop -- three sequential samples on one app
+      const result = await scenario(
+        `idle echo control, round ${round}`,
+        quiet,
+        floods[0],
+        () => {
+          until = performance.now() + 60_000;
+        },
+        () => performance.now() >= until,
+        120_000,
+      );
+      results.push(result);
+    }
+    const report = {
+      diagnostic: "quiet-pane-idle-echo",
+      renderer: import.meta.env.VITE_TAUMINUS_RENDERER,
+      grid: { cols: quiet.terminal.cols, rows: quiet.terminal.rows },
+      visible: document.visibilityState,
+      focused: document.hasFocus(),
+      scenarios: results,
+    };
+    type(quiet, `xtask flood report ${toHex(JSON.stringify(report))}`);
+    return;
+  }
   // The display's own pace with nothing to parse: the baseline the other
   // scenarios' frame counts are read against. A virtual display may not
   // keep 60 Hz even idle.
