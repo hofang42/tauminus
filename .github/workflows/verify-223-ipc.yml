@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Six native IPC checks for 223
+on:
+  push:
+    branches: [verify/223-ipc-e8935e02]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      CARGO_BUILD_JOBS: 1
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_TERM_COLOR: never
+      RUST_TEST_THREADS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: e8935e021b41f0b80e5cf124237caa4901eafbc2
+          persist-credentials: false
+      - name: Install native desktop build and test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libudev-dev libdbus-1-dev librsvg2-dev libxdo-dev libssl-dev cmake pkg-config openssh-client dbus-x11 xvfb xauth
+      - name: Run the six exact tests and verify the generated bindings
+        run: |
+          python3 -u - <<'PY'
+          from datetime import datetime,timezone
+          from pathlib import Path
+          import hashlib,json,os,subprocess,sys
+          d=Path('.evidence-223');d.mkdir(exist_ok=True)
+          binding=Path('apps/desktop/src/ipc/bindings.ts');before=hashlib.sha256(binding.read_bytes()).hexdigest()
+          assert before=='f81dae53fa377574285e3bb49a3d75b85b1449e95ecdf41d3a3ccc4c34fb0728',before
+          sha='e8935e021b41f0b80e5cf124237caa4901eafbc2'
+          assert subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()==sha
+          name=subprocess.check_output(['id','-un'],text=True).strip();assert name
+          os.environ['USER']=name
+          cases=['tests::export_typescript_bindings', 'tests::command_lists_agree', 'ipc_tests::hosts_commands_run_against_the_managed_state', 'ipc_tests::settings_commands_run_against_the_managed_state', 'ipc_tests::transfer_recovery::offline_recovery_reports_the_startup_generation_and_preserves_newer_bytes', 'ipc_tests::oversized_inputs::deeply_nested_json_payload_is_rejected_before_dispatch']
+          started=datetime.now(timezone.utc).isoformat()
+          command=['xvfb-run','-a','dbus-run-session','--','cargo','test','--locked','-j1','-p','tauminus-desktop','--lib','--','--exact','--test-threads=1',*cases]
+          print('Commit',sha,'USER from id -un:',name,'start:',started,'six filters:',cases,flush=True)
+          with (d/'native.log').open('w',encoding='utf8') as log:
+           proc=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
+           for line in proc.stdout:
+            print(line,end='',flush=True);log.write(line)
+           status=proc.wait()
+          text=(d/'native.log').read_text()
+          passed=[c for c in cases if 'test '+c+' ... ok' in text]
+          after=hashlib.sha256(binding.read_bytes()).hexdigest()
+          report={'commit':sha,'cases':cases,'passed':passed,'exit':status,'effective_user':name,'bindings_before':before,'bindings_after':after,'started_utc':started,'completed_utc':datetime.now(timezone.utc).isoformat()}
+          (d/'native.json').write_text(json.dumps(report,indent=2))
+          print('NATIVE_RESULT '+json.dumps(report),flush=True)
+          assert status==0 and len(passed)==len(cases)==6 and before==after
+          PY
+      - name: Preserve native evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-ipc-223-e8935e02
+          path: .evidence-223/
+          include-hidden-files: true
+          if-no-files-found: warn
