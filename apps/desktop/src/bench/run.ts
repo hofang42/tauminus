@@ -603,11 +603,50 @@ export async function finishBenchmark(
     const { editorBenchmark } = await import("./editor.tsx");
     const slot = quiet.terminal.element;
     if (!slot) throw new Error("The editor benchmark needs a visible terminal");
-    editor = await editorBenchmark(shell, slot, neighbour, async () => {
-      type(neighbour, "xtask flood text 100 editor");
-      if (!(await waitFor(() => floodFinished(neighbour, "editor"), 300_000)))
-        throw new Error("The editor's 100 MiB flood did not finish");
-    });
+    // Fork-only ABBA trial. Each call mounts a fresh 50,000-line fixture and uses
+    // the existing input, frame, PTY flood, and diff measures.
+    const summaries = [];
+    for (const [index, isolated] of [false, true, true, false].entries()) {
+      const style = document.createElement("style");
+      if (isolated) style.textContent = ".tm-editor-text { will-change: transform; }";
+      document.head.append(style);
+      try {
+        const marker = "editor" + index;
+        // oxlint-disable-next-line no-await-in-loop -- isolate each full native workload in time
+        const trial = await editorBenchmark(shell, slot, neighbour, async () => {
+          type(neighbour, "xtask flood text 100 " + marker);
+          if (!(await waitFor(() => floodFinished(neighbour, marker), 300_000)))
+            throw new Error("The editor's 100 MiB flood did not finish: " + marker);
+        });
+        if (index === 0) editor = trial;
+        summaries.push({
+          trial: index,
+          isolated,
+          keys: trial.keys,
+          typing: trial.typing,
+          cat: trial.cat,
+          openMs: trial.openMs,
+          unifiedMs: trial.unifiedMs,
+          splitMs: trial.splitMs,
+          errors: trial.errors,
+        });
+      } finally {
+        style.remove();
+      }
+    }
+    note(quiet, "Windows editor paint ABBA " + JSON.stringify(summaries));
+    const receipt = pendingNotes.get(quiet.terminal);
+    if (
+      !receipt ||
+      !(await waitFor(() => {
+        const lines = tail(quiet, quiet.terminal.rows).split("\n");
+        return (
+          !!lines.at(-1)?.trim() &&
+          lines.slice(0, -1).some((line) => line.trim() === "flood-done " + receipt)
+        );
+      }, 30_000))
+    )
+      throw new Error("The local shell did not acknowledge the ABBA measurements");
   } catch (error) {
     editor = { error: error instanceof Error ? error.message : String(error) };
   }
