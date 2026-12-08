@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Verify paired Windows Hello bindings
+on:
+  push:
+    branches: [verify/592-windows-presence-bindings]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+jobs:
+  presence:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 0163e86709082054b8be34980afd7159c899ae94
+          persist-credentials: false
+      - name: Check tested source and resolved Windows pair
+        run: |
+          if ((git rev-parse HEAD) -ne '0163e86709082054b8be34980afd7159c899ae94') { throw 'Wrong candidate SHA' }
+          $graph = cargo tree -p tauminus-presence --locked --target x86_64-pc-windows-msvc --depth 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $graph
+          foreach ($name in 'windows','windows-future') {
+            if (-not ($graph -match " $name v0\.101\.0$")) { throw "Missing direct $name dependency" }
+          }
+      - name: Build the Windows adapter and both request paths
+        run: cargo check --locked -p tauminus-presence --all-targets --target x86_64-pc-windows-msvc
+      - name: Native adapter verdicts and headless OS availability
+        run: cargo test --locked -p tauminus-presence --target x86_64-pc-windows-msvc -- --nocapture
+      - name: Receiving vault presence checks
+        run: cargo test --locked -p tauminus-app --lib --target x86_64-pc-windows-msvc presence -- --nocapture
+  policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 0163e86709082054b8be34980afd7159c899ae94
+          persist-credentials: false
+      - name: Check source and formatting
+        run: |
+          test "$(git rev-parse HEAD)" = "0163e86709082054b8be34980afd7159c899ae94"
+          cargo fmt -p tauminus-presence -- --check
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Rust dependency policy
+        uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda
+        with:
+          arguments: --locked
+          command: check advisories bans licenses sources
+      - name: JavaScript production dependencies
+        if: ${{ !cancelled() }}
+        run: pnpm audit --prod --audit-level high
+      - name: REUSE lint
+        if: ${{ !cancelled() }}
+        uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5
