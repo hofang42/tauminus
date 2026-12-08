@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Linux native session load
+on:
+  push:
+    branches: [verify/475-linux-282cb792]
+permissions:
+  contents: read
+jobs:
+  load:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 282cb79293237fa7d2f9a901d8e7e868775ff484
+          persist-credentials: false
+      - name: Verify source
+        run: test "$(git rev-parse HEAD)" = "282cb79293237fa7d2f9a901d8e7e868775ff484"
+      - name: Install Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev \
+            libayatana-appindicator3-dev librsvg2-dev xvfb xdotool dbus openssh-server
+          sudo install -d -m 0755 /run/sshd
+
+      # rustup reads rust-toolchain.toml and installs the pinned compiler.
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # No caches: a benchmark should not depend on what an earlier run left.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Build the benchmark frontend
+        shell: bash
+        env:
+          VITE_TAUMINUS_BENCH: "1"
+          VITE_TAUMINUS_RENDERER: auto
+        run: cd apps/desktop && pnpm install --frozen-lockfile && pnpm exec vite build
+
+      - name: Build release desktop
+        run: cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol,bench-session-load
+      - name: Measure the quiet baseline and the 64-session desktop
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: |
+          python3 -B ci/bench_session_load_test.py
+          cargo test --release --locked -p tauminus-pty default_pty_pipeline_bound_is_832_kib_per_stream
+          cargo test --release --locked -p tauminus-agents --test memory -- --nocapture
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+            python3 -B ci/bench_session_load.py target/release/tauminus-desktop bench-out
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: session-load-282cb792
+          path: bench-out
+          if-no-files-found: warn
