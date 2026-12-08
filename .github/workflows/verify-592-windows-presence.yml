@@ -32,8 +32,6 @@ jobs:
         run: cargo check --locked -p tauminus-presence --all-targets --target x86_64-pc-windows-msvc
       - name: Native adapter verdicts and headless OS availability
         run: cargo test --locked -p tauminus-presence --target x86_64-pc-windows-msvc -- --nocapture
-      - name: Receiving vault presence checks
-        run: cargo test --locked -p tauminus-app --lib --target x86_64-pc-windows-msvc presence -- --nocapture
   policy:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -51,6 +49,8 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Platform-independent vault receiver
+        run: cargo test --locked -p tauminus-app --lib vault::tests:: -- --nocapture
       - name: Rust dependency policy
         uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda
         with:
