@@ -22,7 +22,9 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "79a82ffec738555b259c2bd58dc534f5cda5c939"
           cargo fmt -p tauminus-domain -- --check
-      - name: Check domain with CI lint flags
-        run: cargo clippy -p tauminus-domain --all-targets --locked -- -D warnings
+      - name: Check the production domain library with CI lint flags
+        run: cargo clippy -p tauminus-domain --lib --locked -- -D warnings
       - name: Run domain tests
         run: cargo test -p tauminus-domain --locked
+      - name: Check all domain targets with CI lint flags
+        run: cargo clippy -p tauminus-domain --all-targets --locked -- -D warnings
