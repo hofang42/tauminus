@@ -15,11 +15,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: cfbc8ba56b736d6a86ee1ed769886cfcd79893dc
+          ref: 6d0e16e894b8a35a068263a0deea827b6be2fd85
           persist-credentials: false
       - name: Verify source and prepare disposable test paths
         run: |
-          test "$(git rev-parse HEAD)" = "cfbc8ba56b736d6a86ee1ed769886cfcd79893dc"
+          test "$(git rev-parse HEAD)" = "6d0e16e894b8a35a068263a0deea827b6be2fd85"
           git show -s --format='%H %s'
           mkdir -m 700 "$RUNNER_TEMP/replacement-tests"
           echo "TMPDIR=$RUNNER_TEMP/replacement-tests" >> "$GITHUB_ENV"
