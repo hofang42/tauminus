@@ -43,21 +43,28 @@ p=path("html");s=p.read_text()
 data,s=split(s,"const Targets =", "const jsonParser =")
 events,data=split(data,"const eventAttributes =", "for (let a of eventAttributes)")
 helper,data=split(data,"function elementName(", "function findParentElement(")
-grammar=replace(s,"const jsonParser =",events+helper+"\nconst jsonParser =")
+common = "import {eventAttributes,elementName} from './html-common.js';\n"
+grammar=replace(s,"const jsonParser =",common+"\nconst jsonParser =")
 grammar=replace(grammar,"autocomplete: htmlCompletionSourceWith(config)","autocomplete: context => (complete ??= import('./completion.js').then(m => m.htmlCompletionSourceWith(config))).then(source => source(context))")
 grammar=replace(grammar,'    let dialect = "", wrap;', '    let complete, dialect = "", wrap;')
 a=grammar.rindex('export {'); ex=grammar[a:]; print(ex)
-grammar=grammar[:a]+ex.replace('htmlCompletionSource, htmlCompletionSourceWith, ','')+"\nexport {htmlCompletionSource, htmlCompletionSourceWith} from './completion.js';\nexport {eventAttributes, elementName};"
-write_modules("html",grammar,"import {syntaxTree} from '@codemirror/language'; import {eventAttributes,elementName} from './index.js';\n"+data+"\nexport {htmlCompletionSource,htmlCompletionSourceWith};")
+grammar=grammar[:a]+ex.replace('htmlCompletionSource, htmlCompletionSourceWith, ','')+"\nexport {htmlCompletionSource, htmlCompletionSourceWith} from './completion.js';"
+write_modules("html",grammar,"import {syntaxTree} from '@codemirror/language'; "+common+data+"\nexport {htmlCompletionSource,htmlCompletionSourceWith};")
+p.with_name("html-common.js").write_text(events+helper+"\nexport {eventAttributes,elementName};")
 
 p=path("markdown");s=p.read_text().replace("markdownLanguage.isActiveAt(", "commonmarkLanguage.isActiveAt(")
 s=replace(s,"function htmlTagCompletion(context) {","async function htmlTagCompletion(context) {")
 s=replace(s,"options: htmlTagCompletions(),","options: await htmlTagCompletions(),")
 s=replace(s,"function htmlTagCompletions() {","async function htmlTagCompletions() {")
-s=replace(s,"    let result = htmlCompletionSource(","    const [{htmlCompletionSource}, {CompletionContext}] = await Promise.all([import('@codemirror/lang-html/dist-completion'), import('@codemirror/autocomplete')]);\n    let result = htmlCompletionSource(")
+s=replace(s,"    let result = htmlCompletionSource(new CompletionContext(EditorState.create({ extensions: htmlNoMatch }), 0, true));","    const {completeTags} = await import('./completion.js');\n    let result = completeTags(htmlNoMatch);")
+p.with_name("completion.js").write_text("""import {EditorState} from '@codemirror/state';
+import {CompletionContext} from '@codemirror/autocomplete';
+import {htmlCompletionSource} from '@codemirror/lang-html/dist-completion';
+export function completeTags(language) {return htmlCompletionSource(new CompletionContext(EditorState.create({extensions: language}),0,true));}
+""")
 p.write_text(s)
 import json
 p=path("html").parents[1]/"package.json";d=json.loads(p.read_text());old=d["exports"];d["exports"]={".":old,"./dist-completion":"./dist/completion.js"};p.write_text(json.dumps(d))
 p=Path("apps/desktop/src/features/editor/bundle.test.ts");s=p.read_text()
-p.write_text(s.replace("chunk.moduleIds.some((id) => module.test(id))","chunk.moduleIds.some((id) => !id.endsWith('/dist/completion.js') && module.test(id))"))
+p.write_text(s.replace("chunk.moduleIds.some((id) => module.test(id))","chunk.moduleIds.some((id) => !id.endsWith('/dist/completion.js') && !id.endsWith('/dist/html-common.js') && module.test(id))"))
 
