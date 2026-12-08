@@ -27,11 +27,14 @@ jobs:
           p=crates/tauminus-ssh/src/sftp/transfer.rs
           git show 50b178066ba997ccc3f9fc43df9a1ec187e1db28:"$p" | sed 's/^async fn publish_new(/pub(super) async fn publish_new(/' > "$p"
           cargo test --locked -p tauminus-ssh --lib measure_exclusive_copy -- --ignored --nocapture
+          umask 077
+          cargo test --locked -p tauminus-ssh --lib discard_preserves_exclusive_and_legacy_swap_receipts_without_a_safe_move -- --nocapture || echo "Base regression reproduced"
           git restore "$p"
       - name: Test SSH adapter and measure publication
         run: |
-          cargo test --locked -p tauminus-ssh --lib
+          umask 077
           cargo test --locked -p tauminus-ssh --lib measure_exclusive_copy -- --ignored --nocapture
+          cargo test --locked -p tauminus-ssh --lib
       - name: Check formatting and exercise the OpenSSH integration suite
         run: |
           cargo fmt --all -- --check

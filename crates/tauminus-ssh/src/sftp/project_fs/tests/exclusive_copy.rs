@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 const STAGE: &str = "/project/original";
-const TARGET: &str = "/project/final";
+pub(super) const TARGET: &str = "/project/exclusive-copy-final";
 
 async fn frame(input: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Vec<u8>> {
     let len = input.read_u32().await?;
@@ -96,7 +96,6 @@ async fn sample(
     fault: Option<PeerFailure>,
 ) -> Sample {
     let mut peer = Peer::new(false, false);
-    peer.record_requests = true;
     peer.extensions.copy_data = support;
     peer.read_limit = read_limit;
     let (stop, cancelled) = watch::channel(());
@@ -107,10 +106,12 @@ async fn sample(
         peer.cancel_public_write = Some(stop.clone());
     }
     let bytes: Vec<_> = (0..size)
-        .map(|i| ((i ^ (i >> 9) ^ (i >> 17)) & 255) as u8)
+        .map(|i| (i ^ (i >> 9) ^ (i >> 17)).to_le_bytes()[0])
         .collect();
     peer.original().data.clone_from(&bytes);
-    let log = peer.requests.clone();
+    let reads = peer.reads.clone();
+    let writes = peer.writes.clone();
+    let copies = peer.copy_calls.clone();
     let (session, peak) = delayed(peer, rtt).await;
     assert_eq!(
         (
@@ -131,21 +132,16 @@ async fn sample(
     let probe = Instant::now();
     session.raw.lstat(STAGE).await.unwrap();
     let measured_rtt = probe.elapsed();
-    log.lock().unwrap().clear();
     let start = Instant::now();
     let result = publish_new(&session, STAGE, TARGET, &receipt, Some(&cancelled), None).await;
     let elapsed = start.elapsed();
-    let counts = {
-        let ops = log.lock().unwrap();
-        let count = |kind| ops.iter().filter(|op| **op == kind).count();
-        Sample {
-            measured_rtt,
-            reads: count("read"),
-            writes: count("write"),
-            copies: count("copy-data"),
-            peak: peak.load(Ordering::SeqCst),
-            elapsed,
-        }
+    let counts = Sample {
+        measured_rtt,
+        reads: reads.load(Ordering::Relaxed),
+        writes: writes.load(Ordering::Relaxed),
+        copies: copies.load(Ordering::Relaxed),
+        peak: peak.load(Ordering::SeqCst),
+        elapsed,
     };
     assert!(!receipt.exists());
     std::fs::remove_dir(scratch).unwrap();
@@ -233,6 +229,10 @@ async fn exclusive_copy_preserves_partial_failures_and_resumes_after_a_clean_dec
 
 #[tokio::test]
 #[ignore = "wall-clock SFTP publication measurement"]
+#[expect(
+    clippy::print_stdout,
+    reason = "the explicitly requested benchmark prints each sample"
+)]
 async fn measure_exclusive_copy() {
     let size = 2 * 1024 * 1024;
     for support in [None, Some(false), Some(true)] {

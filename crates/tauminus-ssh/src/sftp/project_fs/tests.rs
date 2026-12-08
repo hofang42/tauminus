@@ -2765,7 +2765,7 @@ struct PeerExtensions {
 }
 
 struct Peer {
-    record_requests: bool,
+    copy_calls: Arc<AtomicUsize>,
     files: HashMap<String, Node>,
     windows: bool,
     requests: Arc<std::sync::Mutex<Vec<&'static str>>>,
@@ -2805,7 +2805,7 @@ struct Peer {
 impl Peer {
     fn new(posix_rename: bool, fsync: bool) -> Self {
         Self {
-            record_requests: false,
+            copy_calls: Arc::default(),
             files: HashMap::from([
                 ("/project".into(), Node::new(0o040_755)),
                 ("/outside".into(), Node::new(0o100_644)),
@@ -2875,7 +2875,7 @@ impl Peer {
     }
 
     fn record(&self, request: &'static str) {
-        if self.windows || self.record_requests {
+        if self.windows {
             self.requests.lock().unwrap().push(request);
         }
     }
@@ -3160,7 +3160,7 @@ impl Handler for Peer {
     ) -> Result<Status, Self::Error> {
         self.record("write");
         let path = self.file_handle(&handle, OpenFlags::WRITE)?.to_owned();
-        if path == "/project/final" && offset != self.existing(&path)?.data.len() as u64 {
+        if path == exclusive_copy::TARGET && offset != self.existing(&path)?.data.len() as u64 {
             return Err(StatusCode::Failure.into());
         }
         if self.failure == Some(PeerFailure::FreeWriteRefused)
@@ -3210,7 +3210,7 @@ impl Handler for Peer {
         }
         node.data[start..end].copy_from_slice(&data);
         node.attrs.mtime = Some(11);
-        if path == "/project/final"
+        if path == exclusive_copy::TARGET
             && let Some(stop) = self.cancel_public_write.take()
         {
             stop.send(()).unwrap();
@@ -3519,11 +3519,10 @@ impl Handler for Peer {
         request: String,
         data: Vec<u8>,
     ) -> Result<Packet, Self::Error> {
-        self.record(if request == "copy-data" {
-            "copy-data"
-        } else {
-            "extended"
-        });
+        self.record("extended");
+        if request == "copy-data" {
+            self.copy_calls.fetch_add(1, Ordering::Relaxed);
+        }
         let mut data = data.as_slice();
         match request.as_str() {
             "copy-data" if self.extensions.copy_data == Some(true) => {
@@ -3557,7 +3556,7 @@ impl Handler for Peer {
                 let end = offset + bytes.len();
                 destination.data.resize(destination.data.len().max(end), 0);
                 destination.data[offset..end].copy_from_slice(&bytes);
-                if path == "/project/final"
+                if path == exclusive_copy::TARGET
                     && let Some(stop) = self.cancel_public_write.take()
                 {
                     stop.send(()).unwrap();
