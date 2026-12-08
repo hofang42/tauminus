@@ -1,0 +1,87 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Phone Terminal verification
+on:
+  push:
+    branches: [verify/214-1bb16746]
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1bb16746648be5ae27569f6d2bc5a4577c4d9049
+          persist-credentials: false
+      - name: Verify checked-out commit
+        run: test "$(git rev-parse HEAD)" = 1bb16746648be5ae27569f6d2bc5a4577c4d9049
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - name: Install dependencies
+        id: dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium
+        id: chromium
+        run: pnpm -C apps/desktop exec playwright install --with-deps chromium
+      - name: Typecheck
+        run: pnpm -C apps/desktop typecheck
+      - name: Lint integrated phone Terminal
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: >-
+          pnpm -C apps/desktop exec oxlint --type-aware --deny-warnings
+          src/app/ResponsiveFrame.tsx src/features/mobile/PhoneTerminal.tsx
+          src/features/workspace/Launcher.tsx e2e/phone-terminal.spec.ts
+      - name: Build E2E frontend
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: pnpm -C apps/desktop exec vite build --mode e2e
+      - name: Component and state regressions
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        run: >-
+          pnpm -C apps/desktop exec vitest run --maxWorkers=1
+          src/app/Root.test.tsx src/app/PhoneFrame.test.tsx src/app/shell.sidebar.test.tsx
+          src/app/shell.missing-space.test.tsx src/features/hosts/HostsPanel.test.tsx
+          src/features/hosts/tree-state.test.ts src/features/mobile/PhoneHeader.test.tsx
+          src/features/workspace/Launcher.guard.test.tsx src/features/agents/AgentsRegion.open.test.tsx
+          src/features/agents/AgentsRegion.test.tsx src/features/agents/HeldCallDialog.test.tsx
+          src/features/agents/agents-store.test.ts src/features/terminal/clipboard-paste.test.tsx
+      - name: Phone and preview Chromium journeys
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        run: >-
+          pnpm -C apps/desktop exec playwright test --workers=1 --timeout=120000
+          e2e/phone-frame.spec.ts e2e/phone-header.spec.ts e2e/phone-terminal.spec.ts e2e/preview.spec.ts
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1bb16746648be5ae27569f6d2bc5a4577c4d9049
+          persist-credentials: false
+      - name: Verify checked-out commit
+        run: test "$(git rev-parse HEAD)" = 1bb16746648be5ae27569f6d2bc5a4577c4d9049
+      - name: Install desktop native libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev
+      - name: Prepare frontend placeholder
+        run: mkdir -p apps/desktop/dist && touch apps/desktop/dist/index.html
+      - name: Pending notification acknowledgement
+        run: |
+          set -o pipefail
+          cargo test --locked -p tauminus-desktop --lib notices::agents::tests::a_late_seen_acknowledgement_keeps_the_current_notice_until_it_is_shown -- --exact | tee "$RUNNER_TEMP/phone-notice.log"
+          grep -Fq 'test result: ok. 1 passed; 0 failed' "$RUNNER_TEMP/phone-notice.log"
+      - name: Export desktop bindings
+        run: |
+          set -o pipefail
+          cargo test --locked -p tauminus-desktop --lib tests::export_typescript_bindings -- --exact | tee "$RUNNER_TEMP/phone-bindings.log"
+          grep -Fq 'test result: ok. 1 passed; 0 failed' "$RUNNER_TEMP/phone-bindings.log"
+          git diff --exit-code HEAD -- apps/desktop/src/ipc/bindings.ts
