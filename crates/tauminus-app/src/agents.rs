@@ -291,6 +291,9 @@ pub struct AgentRow {
     pub guard_held: bool,
     /// `None` for a session found without a launch of Tauminus.
     pub cli: Option<AgentCli>,
+    /// The CLI of a start this device observed, including an acknowledged retry.
+    /// Rediscovery of a session on the host cannot establish its launch options.
+    pub launch_cli: Option<AgentCli>,
     pub project: Option<ProjectId>,
     pub state: AgentState,
     /// The current request's text and first observation, held only in memory.
@@ -543,6 +546,12 @@ pub struct InputRefused {
     pub confirmation: Option<InputConfirmation>,
 }
 
+#[derive(Clone, Copy)]
+enum GateMode<'a> {
+    Automatic(Option<&'a InputConfirmation>),
+    UserSend,
+}
+
 /// What to start: an agent CLI on a host, for a project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartRequest {
@@ -561,6 +570,7 @@ struct Record {
     /// goes.
     pane: Option<LaunchPane>,
     cli: Option<AgentCli>,
+    launch_cli: Option<AgentCli>,
     project: Option<ProjectId>,
     folder: Option<String>,
     state: AgentState,
@@ -878,6 +888,7 @@ impl Book {
             key: key.clone(),
             agent: record.agent.clone(),
             cli: record.cli,
+            launch_cli: record.launch_cli,
             project: record.project.clone(),
             guard_held: permission.is_some(),
             state: permission.map_or(record.state, |since| record.state.awaiting_guard(*since)),
@@ -1047,6 +1058,7 @@ impl AgentSessions {
                 agent: Some(started.agent),
                 pane: started.pane,
                 cli: Some(request.cli),
+                launch_cli: Some(request.cli),
                 project: request.project,
                 folder: request.folder,
                 state: AgentState::launched(HostTime::default()),
@@ -1085,6 +1097,7 @@ impl AgentSessions {
                             agent: Some(found.started.agent),
                             pane: found.started.pane,
                             cli: Some(found.cli),
+                            launch_cli: Some(found.cli),
                             project: found.project,
                             folder: found.folder,
                             state: AgentState::launched(HostTime::default()),
@@ -1160,6 +1173,7 @@ impl AgentSessions {
                 agent: Some(started.agent),
                 pane: started.pane,
                 cli: Some(start.cli),
+                launch_cli: Some(start.cli),
                 project,
                 folder: start.folder,
                 state: AgentState::launched(HostTime::default()),
@@ -1197,6 +1211,7 @@ impl AgentSessions {
                 agent,
                 pane: None,
                 cli,
+                launch_cli: None,
                 project,
                 folder: None,
                 state: AgentState::discovered(HostTime::default()),
@@ -1242,6 +1257,7 @@ impl AgentSessions {
                 agent: Some(agent),
                 pane: Some(pane),
                 cli,
+                launch_cli: None,
                 project: None,
                 folder: None,
                 state: AgentState::discovered(HostTime::default()),
@@ -1302,6 +1318,7 @@ impl AgentSessions {
             existing.pane = existing.pane.or(record.pane);
             let cli_before = existing.cli;
             existing.cli = existing.cli.or(record.cli);
+            existing.launch_cli = record.launch_cli;
             // A pane attached while its agent was unknown reads its screen
             // with the rules of "unknown": the model is told the CLI now, in
             // place. The stream, the attached state, the status and the
@@ -1351,6 +1368,7 @@ impl AgentSessions {
                 existing.pane = existing.pane.or(record.pane);
                 let cli_before = existing.cli;
                 existing.cli = existing.cli.or(record.cli);
+                existing.launch_cli = record.launch_cli;
                 // As above: a pane attached while the CLI was unknown is told.
                 if cli_before.is_none()
                     && let (Some(cli), Some(session)) = (existing.cli, existing.attached)
@@ -2207,6 +2225,7 @@ impl AgentSessions {
                 agent: Some(token),
                 pane: None,
                 cli: Some(request.cli),
+                launch_cli: Some(request.cli),
                 project: request.project,
                 folder: request.folder,
                 state: AgentState::launched(HostTime::default()),
@@ -2320,7 +2339,15 @@ impl AgentSessions {
         id: SessionId,
         confirmed: Option<&InputConfirmation>,
     ) -> Result<(), Box<InputRefused>> {
-        self.check_locked(&mut self.book(), id, confirmed)
+        self.check_locked(&mut self.book(), id, GateMode::Automatic(confirmed))
+    }
+
+    /// Checks whether a live agent can receive an explicit user send.
+    ///
+    /// # Errors
+    /// The current refusal, without a confirmation offer.
+    pub fn gate_user_send(&self, id: SessionId) -> Result<(), Box<InputRefused>> {
+        self.check_locked(&mut self.book(), id, GateMode::UserSend)
     }
 
     /// The view's input epoch of `id` is now `epoch`: a write it decided at
@@ -2370,6 +2397,31 @@ impl AgentSessions {
         confirmed: Option<&InputConfirmation>,
         guards: Vec<InputGuard>,
     ) -> Result<Result<(), Box<InputRefused>>, crate::session::SessionError> {
+        self.write_gated(id, text, GateMode::Automatic(confirmed), guards)
+            .await
+    }
+
+    /// Sends text explicitly requested by the user, with the same handoff
+    /// and pane guards as automatic input. Success waits for every write.
+    ///
+    /// # Errors
+    /// A session error, or the current refusal without a confirmation offer.
+    pub async fn write_user_send(
+        self: &Arc<Self>,
+        id: SessionId,
+        text: String,
+        guards: Vec<InputGuard>,
+    ) -> Result<Result<(), Box<InputRefused>>, crate::session::SessionError> {
+        self.write_gated(id, text, GateMode::UserSend, guards).await
+    }
+
+    async fn write_gated(
+        self: &Arc<Self>,
+        id: SessionId,
+        text: String,
+        mode: GateMode<'_>,
+        guards: Vec<InputGuard>,
+    ) -> Result<Result<(), Box<InputRefused>>, crate::session::SessionError> {
         let refused = move |key, refusal| {
             Box::new(InputRefused {
                 skip: GateSkip { id, key, refusal },
@@ -2382,6 +2434,15 @@ impl AgentSessions {
         let nonblocking = text.contains(char::from(3));
         let admitted = Instant::now();
         let (reply, written) = tokio::sync::oneshot::channel();
+        let (complete, completed) = if matches!(mode, GateMode::UserSend) {
+            let (reply, completed) = tokio::sync::oneshot::channel();
+            let complete: crate::ports::ReportComplete = Box::new(move |sent| {
+                let _ = reply.send(sent);
+            });
+            (Some(complete), Some(completed))
+        } else {
+            (None, None)
+        };
         // Held only by the check and the report: once both are gone without
         // answering, the wait below ends.
         let answer = {
@@ -2394,7 +2455,7 @@ impl AgentSessions {
         };
         {
             let mut book = self.book();
-            if let Err(refused) = self.check_locked(&mut book, id, confirmed) {
+            if let Err(refused) = self.check_locked(&mut book, id, mode) {
                 return Ok(Err(refused));
             }
             if let Err(refusal) = self.accept_epochs(&mut book, &guards) {
@@ -2411,7 +2472,13 @@ impl AgentSessions {
                 .iter()
                 .any(|g| g.session != id && g.seen.is_some())
                 .then(|| text.as_bytes().to_vec());
-            let ticket = confirmed.and_then(|_| book.prompt_tickets.get(&id).cloned());
+            let (ticket, handoff_mode) = match mode {
+                GateMode::Automatic(confirmed) => (
+                    confirmed.and_then(|_| book.prompt_tickets.get(&id).cloned()),
+                    GateMode::Automatic(None),
+                ),
+                GateMode::UserSend => (None, GateMode::UserSend),
+            };
             let agents = Arc::downgrade(self);
             let decide = answer.clone();
             let check: crate::ports::BeginWrite =
@@ -2428,7 +2495,7 @@ impl AgentSessions {
                                 refused(Some(ticket.offer.key.clone()), Refusal::Changed)
                             })
                     } else {
-                        agents.check_locked(&mut book, id, None)
+                        agents.check_locked(&mut book, id, handoff_mode)
                     };
                     if let Err(refusal) = result {
                         decide(Err(refusal));
@@ -2473,7 +2540,7 @@ impl AgentSessions {
             });
             match self
                 .sessions
-                .admit_text(id, permit, text, nonblocking, (check, report))
+                .admit_text(id, permit, text, nonblocking, (check, report), complete)
             {
                 Ok(true) => {}
                 Ok(false) => return Ok(Err(refused(None, Refusal::Busy))),
@@ -2483,9 +2550,16 @@ impl AgentSessions {
                 Err(error) => return Err(error),
             }
         }
-        written
+        let first = written
             .await
-            .map_err(|_| crate::session::SessionError::NotFound(id))
+            .map_err(|_| crate::session::SessionError::NotFound(id))?;
+        if first.is_ok()
+            && let Some(completed) = completed
+            && !completed.await.unwrap_or(false)
+        {
+            return Ok(Err(refused(None, Refusal::PartialWrite)));
+        }
+        Ok(first)
     }
 
     /// Whether the prompt a confirmation was offered for still stands: the
@@ -2512,7 +2586,7 @@ impl AgentSessions {
         &self,
         book: &mut Book,
         id: SessionId,
-        confirmed: Option<&InputConfirmation>,
+        mode: GateMode<'_>,
     ) -> Result<(), Box<InputRefused>> {
         let hard = |refusal| {
             Box::new(InputRefused {
@@ -2528,11 +2602,15 @@ impl AgentSessions {
         if meta.software_flow {
             return Err(hard(Refusal::SoftwareFlow));
         }
+        let confirmed = match mode {
+            GateMode::Automatic(confirmed) => confirmed,
+            GateMode::UserSend => None,
+        };
         let key = book.current_stream_key(id);
         let Some(key) = key else {
             return if confirmed.is_some() {
                 Err(hard(Refusal::Changed))
-            } else if meta.agent || meta.tmux_client {
+            } else if matches!(mode, GateMode::UserSend) || meta.agent || meta.tmux_client {
                 Err(hard(Refusal::Unknown))
             } else {
                 Ok(())
@@ -2549,6 +2627,9 @@ impl AgentSessions {
                 confirmation,
             })
         };
+        if matches!(mode, GateMode::UserSend) {
+            return agent_gate::check_user_send(&state).map_err(|reason| refused(reason, None));
+        }
         let reason = agent_gate::check(&state).err();
         let prompt_source = state.source().filter(|_| {
             !meta.tmux_client && !state.is_stale() && reason == Some(Refusal::NeedsInput)
@@ -2711,7 +2792,7 @@ impl AgentSessions {
         };
         if !self
             .sessions
-            .admit_text(id, permit, byte.to_string(), true, (check, report))
+            .admit_text(id, permit, byte.to_string(), true, (check, report), None)
             .map_err(failed)?
         {
             return Err(busy().into());

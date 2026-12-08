@@ -379,6 +379,10 @@ export const commands = {
 	key: AgentKeyView,
 	stamp: string,
 } | null, guards: AgentInputGuardView[]) => typedError<AgentInputGateView, CommandError>(__TAURI_INVOKE("agent_write_input", { session, data, confirmed, guards })),
+	/**  Checks a live agent before a user-requested send. */
+	agentGateUserSend: (session: SessionHandle) => typedError<AgentInputGateView, CommandError>(__TAURI_INVOKE("agent_gate_user_send", { session })),
+	/**  Writes an explicit send only while the target and pane guards still hold. */
+	agentWriteUserSend: (session: SessionHandle, data: string, guards: AgentInputGuardView[]) => typedError<AgentInputGateView, CommandError>(__TAURI_INVOKE("agent_write_user_send", { session, data, guards })),
 	/**
 	 *  The pane of `session` left or joined a broadcast, or its sign-in state
 	 *  changed: an automatic write the view decided before `epoch` is refused
@@ -1011,6 +1015,16 @@ export const commands = {
 	fsCopy: (projectId: string, from: string, to: string, replace: boolean) => typedError<FsEntryView, CommandError>(__TAURI_INVOKE("fs_copy", { projectId, from, to, replace })),
 	gitStatus: (projectId: string, trigger: GitRefreshTriggerSpec, withCounts: boolean | null) => typedError<GitStatusView_Serialize, CommandError>(__TAURI_INVOKE("git_status", { projectId, trigger, withCounts })),
 	gitDiff: (projectId: string, path: string, scope: "head" | "tabHead" | "staged" | "unstaged" | null) => typedError<GitDiffView_Serialize, CommandError>(__TAURI_INVOKE("git_diff", { projectId, path, scope })),
+	gitDiffNotesList: (projectId: string) => typedError<DiffNoteView[], CommandError>(__TAURI_INVOKE("git_diff_notes_list", { projectId })),
+	gitDiffNotesSave: (note: SaveDiffNoteSpec) => typedError<DiffNoteView, CommandError>(__TAURI_INVOKE("git_diff_notes_save", { note })),
+	gitDiffNotesDelete: (projectId: string, id: string) => typedError<boolean, CommandError>(__TAURI_INVOKE("git_diff_notes_delete", { projectId, id })),
+	gitDiffNotesClear: (projectId: string) => typedError<number, CommandError>(__TAURI_INVOKE("git_diff_notes_clear", { projectId })),
+	gitDiffNotesFormat: (projectId: string) => typedError<string | null, CommandError>(__TAURI_INVOKE("git_diff_notes_format", { projectId })),
+	gitDiffNotesPrepareSend: (projectId: string) => typedError<{
+	payload: string,
+	notes: DiffNoteVersionSpec[],
+} | null, CommandError>(__TAURI_INVOKE("git_diff_notes_prepare_send", { projectId })),
+	gitDiffNotesConsume: (projectId: string, notes: DiffNoteVersionSpec[]) => typedError<number, CommandError>(__TAURI_INVOKE("git_diff_notes_consume", { projectId, notes })),
 	gitStage: (projectId: string, paths: string[]) => typedError<null, CommandError>(__TAURI_INVOKE("git_stage", { projectId, paths })),
 	gitUnstage: (projectId: string, paths: string[]) => typedError<null, CommandError>(__TAURI_INVOKE("git_unstage", { projectId, paths })),
 	gitCommit: (projectId: string, message: string) => typedError<GitCommitView, CommandError>(__TAURI_INVOKE("git_commit", { projectId, message })),
@@ -1079,6 +1093,7 @@ export type AgentCapabilitiesView = {
 	id: string,
 	name: string,
 	launch: SupportView,
+	guardedLaunch: SupportView,
 	status: StatusSourceView,
 	/**  What limits the status source. */
 	statusNote: string | null,
@@ -1147,6 +1162,7 @@ export type AgentRowView = AgentRowView_Serialize | AgentRowView_Deserialize;
 export type AgentRowView_Deserialize = {
 	agent?: string | null,
 	guardHeld?: boolean | null,
+	launchMode?: LaunchModeView | null,
 	key: AgentKeyView,
 	/**  The agent CLI's id; `null` for a session found without a launch. */
 	cli: string | null,
@@ -1195,6 +1211,7 @@ export type AgentRowView_Deserialize = {
 export type AgentRowView_Serialize = {
 	agent?: string | null,
 	guardHeld?: boolean | null,
+	launchMode?: LaunchModeView | null,
 	key: AgentKeyView,
 	/**  The agent CLI's id; `null` for a session found without a launch. */
 	cli: string | null,
@@ -1513,6 +1530,26 @@ export type CrumbView = {
 export type DependencyActionView = "install" | "update";
 
 export type DependencyStatusView = "notInstalled" | "upToDate" | "updateAvailable" | "unsupported" | "unknown" | "checkFailed";
+
+export type DiffNoteSideSpec = "old" | "new";
+
+export type DiffNoteVersionSpec = {
+	id: string,
+	revision: number,
+};
+
+export type DiffNoteView = {
+	id: string,
+	projectId: string,
+	path: string,
+	side: DiffNoteSideSpec,
+	startLine: number,
+	endLine: number,
+	quoted: string,
+	body: string,
+	createdMs: number,
+	revision: number,
+};
 
 /**  Which way an offer's files go. */
 export type Direction = 
@@ -2670,6 +2707,9 @@ export type KnownHostView = {
 
 export type KnownView = "yes" | "no" | "unknown";
 
+/**  Mode requested by the native launch planner. */
+export type LaunchModeView = "supervised";
+
 /**
  *  A connection typed in by hand that became an unavailable pane. The
  *  endpoint is shown once and not stored.
@@ -3006,6 +3046,11 @@ export type PlainAgentOpened = {
 };
 
 export type PlanReply = { kind: "offered"; plan: InstallPlanView } | { kind: "refused"; refusal: RefusalView };
+
+export type PreparedDiffNotesView = {
+	payload: string,
+	notes: DiffNoteVersionSpec[],
+};
 
 export type PreparedView = {
 	handle: number,
@@ -3418,6 +3463,17 @@ export type S3Input = {
 	prefix?: string,
 	keyId: string,
 	secret: string,
+};
+
+export type SaveDiffNoteSpec = {
+	id: string | null,
+	projectId: string,
+	path: string,
+	side: DiffNoteSideSpec,
+	startLine: number,
+	endLine: number,
+	quoted: string,
+	body: string,
 };
 
 export type SavedTabSpec = SavedTabSpec_Serialize | SavedTabSpec_Deserialize;
@@ -3921,6 +3977,7 @@ export type SyncChoiceView = {
 	local: string,
 	remote: string,
 	device: string,
+	held: boolean,
 };
 
 export type SyncPreferencesView = {
@@ -3936,6 +3993,7 @@ export type SyncStatusView = {
 	preferences: SyncPreferencesView,
 	conflicts: SyncChoiceView[],
 	lastSuccess: number | null,
+	pending: boolean,
 	device: string | null,
 	offline: boolean,
 	setup: SetupSpec,

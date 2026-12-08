@@ -107,6 +107,7 @@ pub(crate) struct AgentCapabilitiesView {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) launch: SupportView,
+    pub(crate) guarded_launch: SupportView,
     pub(crate) status: StatusSourceView,
     /// What limits the status source.
     pub(crate) status_note: Option<String>,
@@ -121,6 +122,7 @@ impl From<Capabilities> for AgentCapabilitiesView {
             id: caps.cli.id().to_owned(),
             name: caps.cli.name().to_owned(),
             launch: caps.launch.into(),
+            guarded_launch: tauminus_agents::capability::guarded_launch(caps.cli).into(),
             status: caps.status.into(),
             status_note: caps.status_note.map(str::to_owned),
             structured: caps.structured.into(),
@@ -1377,6 +1379,13 @@ pub(crate) enum EvidenceSourceView {
     Process,
 }
 
+/// Mode requested by the native launch planner.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum LaunchModeView {
+    Supervised,
+}
+
 /// One agent session of the Agents list.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1385,6 +1394,8 @@ pub(crate) struct AgentRowView {
     agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guard_held: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launch_mode: Option<LaunchModeView>,
     pub(crate) key: AgentKeyView,
     /// The agent CLI's id; `null` for a session found without a launch.
     pub(crate) cli: Option<String>,
@@ -1437,6 +1448,10 @@ impl From<&AgentRow> for AgentRowView {
         );
         Self {
             guard_held: row.guard_held.then_some(true),
+            launch_mode: row.launch_cli.and_then(|cli| {
+                (!tauminus_agents::launch::supervised_args(cli).is_empty())
+                    .then_some(LaunchModeView::Supervised)
+            }),
             agent: row.agent.as_ref().map(|token| token.as_str().to_owned()),
             key: (&row.key).into(),
             cli: row.cli.map(|cli| cli.id().to_owned()),
@@ -1510,7 +1525,7 @@ impl From<ListEvent> for AgentListEventView {
 
 /// What to start.
 #[derive(Debug, Clone, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AgentStartView {
     /// The saved host; `null` for this computer.
     pub(crate) host_id: Option<String>,
@@ -1696,6 +1711,8 @@ pub(crate) struct AgentInputGuardView {
     seen: Option<f64>,
 }
 
+type AgentInputGuardSpec = AgentInputGuardView;
+
 impl TryFrom<AgentInputGuardView> for tauminus_app::agents::InputGuard {
     type Error = CommandError;
 
@@ -1778,6 +1795,40 @@ pub(crate) async fn agent_write_input(
         agents
             .sessions
             .write_input(session.into(), data, confirmed.as_ref(), guards)
+            .await?,
+    ))
+}
+
+/// Checks a live agent before a user-requested send.
+#[tauri::command]
+#[specta::specta]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri injects command state")]
+pub(crate) fn agent_gate_user_send(
+    agents: State<'_, AgentsState>,
+    session: SessionHandle,
+) -> Result<AgentInputGateView, CommandError> {
+    Ok(input_verdict(
+        agents.sessions.gate_user_send(session.into()),
+    ))
+}
+
+/// Writes an explicit send only while the target and pane guards still hold.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn agent_write_user_send(
+    agents: State<'_, AgentsState>,
+    session: SessionHandle,
+    data: String,
+    guards: Vec<AgentInputGuardSpec>,
+) -> Result<AgentInputGateView, CommandError> {
+    let guards = guards
+        .into_iter()
+        .map(TryInto::try_into)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(input_verdict(
+        agents
+            .sessions
+            .write_user_send(session.into(), data, guards)
             .await?,
     ))
 }
