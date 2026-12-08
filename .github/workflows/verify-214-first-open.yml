@@ -1,0 +1,79 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Phone Terminal Workbench verification
+on:
+  push:
+    branches: [verify/214-first-open-8ce9942f]
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8ce9942fff73333a8cd0ef8772c7b811d55b5e8d
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify checked-out commit
+        run: test "$(git rev-parse HEAD)" = 8ce9942fff73333a8cd0ef8772c7b811d55b5e8d
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - name: Install dependencies
+        id: dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium
+        id: chromium
+        run: pnpm -C apps/desktop exec playwright install --with-deps chromium
+      - name: Reproduce the first-open receiver mismatch
+        run: |
+          git switch --detach 7803ee314c0a21f189052ebcafee0cc89c1e86dd
+          if pnpm -C apps/desktop exec vitest run --project browser --maxWorkers=1 src/features/hosts/HostsPanel.test.tsx --testNamePattern "drops phone typing during the first saved-host open" > "$RUNNER_TEMP/phone-first-red.log" 2>&1; then
+            cat "$RUNNER_TEMP/phone-first-red.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/phone-first-red.log"
+          grep -Fq 'before-open' "$RUNNER_TEMP/phone-first-red.log"
+          grep -Fq 'after-open' "$RUNNER_TEMP/phone-first-red.log"
+          git switch --detach 8ce9942fff73333a8cd0ef8772c7b811d55b5e8d
+      - name: Typecheck
+        run: pnpm -C apps/desktop typecheck
+      - name: Lint integrated phone Terminal
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: >-
+          pnpm -C apps/desktop exec oxlint --type-aware --deny-warnings
+          src/app/ResponsiveFrame.tsx src/features/mobile/PhoneTerminal.tsx src/features/agents/activity-controller.ts src/features/workspace/tab-controller.ts src/features/sidebar/window-layout.ts src/ipc/agents.test.ts
+          src/features/workspace/Launcher.tsx e2e/phone-terminal.spec.ts src/features/terminal/controller.ts src/features/hosts/HostsPanel.test.tsx
+      - name: Build E2E frontend
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: pnpm -C apps/desktop exec vite build --mode e2e
+      - name: Focused receiver and accessibility regressions
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        run: >-
+          pnpm -C apps/desktop exec vitest run --project browser --maxWorkers=1
+          src/features/hosts/HostsPanel.test.tsx --testNamePattern "keeps phone input locked|sends from a local split|drops phone typing during the first saved-host open"
+      - name: Component and state regressions
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        run: >-
+          pnpm -C apps/desktop exec vitest run --maxWorkers=1
+          src/app/Root.test.tsx src/app/PhoneFrame.test.tsx src/app/shell.sidebar.test.tsx
+          src/app/shell.missing-space.test.tsx src/features/hosts/HostsPanel.test.tsx
+          src/features/hosts/tree-state.test.ts src/features/mobile/PhoneHeader.test.tsx
+          src/features/workspace/Launcher.guard.test.tsx src/features/agents/AgentsRegion.open.test.tsx
+          src/features/agents/AgentsRegion.test.tsx src/features/agents/HeldCallDialog.test.tsx
+          src/features/agents/agents-store.test.ts src/features/terminal/clipboard-paste.test.tsx
+          src/features/sidebar/Rail.test.tsx src/bench/editor.test.tsx src/features/terminal/controller.test.tsx
+      - name: Isolated benchmark probe fixtures
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        run: pnpm -C apps/desktop exec vitest run --project browser --maxWorkers=1 src/bench/run.test.tsx
+      - name: Frontend unit project
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: pnpm -C apps/desktop exec vitest run --project unit --maxWorkers=1
+      - name: Phone and preview Chromium journeys
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        run: >-
+          pnpm -C apps/desktop exec playwright test --workers=1 --timeout=120000
+          e2e/phone-frame.spec.ts e2e/phone-header.spec.ts e2e/phone-terminal.spec.ts e2e/preview.spec.ts e2e/rail.spec.ts
