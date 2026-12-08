@@ -1,0 +1,50 @@
+name: Sync and store contract acceptance
+on:
+  push:
+    branches: [verify/626-sync-contract-039ed336]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 039ed336a2f316d5679a2eb6f1efe614941234af
+          persist-credentials: false
+      - name: Check tested source and formatting
+        run: |
+          test "$(git rev-parse HEAD)" = 039ed336a2f316d5679a2eb6f1efe614941234af
+          cargo fmt -p tauminus-app --check
+      - name: Exercise sync retries, scheduler and both note stores
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p tauminus-app --lib 'sync::' | tee /tmp/sync-tests.log
+          grep -Fq 'syncs_on_unlock_on_a_tick_and_after_edits_settle ... ok' /tmp/sync-tests.log
+          grep -Fq 'edits_that_never_stop_end_the_sync_without_publishing ... ok' /tmp/sync-tests.log
+          for package in tauminus-app tauminus-store; do
+            cargo test --locked -p "$package" --lib diff_notes_ | tee "/tmp/$package-contract.log"
+            for case in diff_notes_consume_only_the_prepared_revisions diff_notes_keep_project_scope_and_allow_updates_at_capacity diff_notes_measure_utf8_bytes_and_refuse_invalid_anchors; do
+              grep -Fq "$case ... ok" "/tmp/$package-contract.log"
+            done
+          done
+      - name: Read Clippy diagnostics for the four changed files
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy -p tauminus-app --lib --locked --message-format=json > /tmp/clippy.jsonl
+          python - <<'PY'
+          import json
+          names = ('/src/sync.rs', '/src/sync/schedule.rs', '/src/sync/service.rs', '/src/state/contract.rs')
+          messages = [json.loads(line) for line in open('/tmp/clippy.jsonl')]
+          assert any(m.get('reason') == 'build-finished' and m['success'] for m in messages)
+          hits = [m['message']['rendered'] for m in messages if m.get('reason') == 'compiler-message' and any(s['is_primary'] and s['file_name'].endswith(names) for s in m['message']['spans'])]
+          assert not hits, hits
+          print('No compiler or Clippy diagnostics in the four changed files')
+          PY
