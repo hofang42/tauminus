@@ -12,8 +12,11 @@ type Search = typeof import("@codemirror/search");
 const views: EditorView[] = [];
 
 function setup() {
-  const pending = Promise.withResolvers<Search>();
-  const load = vi.fn(() => pending.promise);
+  let resolve!: (module: Search) => void;
+  const pending = new Promise<Search>((done) => {
+    resolve = done;
+  });
+  const load = vi.fn(() => pending);
   const createState = (doc: string) =>
     EditorState.create({ doc, extensions: documentSearch(load) });
   const view = new EditorView({ parent: document.body, state: createState("apple pear apple") });
@@ -23,7 +26,7 @@ function setup() {
     view,
     load,
     createState,
-    ready: async () => pending.resolve(await import("@codemirror/search")),
+    ready: async () => resolve(await import("@codemirror/search")),
   };
 }
 

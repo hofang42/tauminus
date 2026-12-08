@@ -17,6 +17,8 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile
+      - run: pnpm -C apps/desktop typecheck
+      - run: pnpm -C apps/desktop exec oxlint --type-aware src/features/editor/search.ts src/features/editor/search.test.tsx src/features/editor/codemirror.ts src/features/editor/bundle.test.ts
       - run: pnpm -C apps/desktop exec playwright install --with-deps chromium
       - run: pnpm -C apps/desktop exec vitest run --project browser --maxWorkers=1 src/features/editor/search.test.tsx
       - name: Measure editor, grammar and automatic preview
