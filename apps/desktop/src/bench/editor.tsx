@@ -167,6 +167,7 @@ export async function editorBenchmark(
     const store = new EditorStore();
     const root = createRoot(host);
     let openMs, keys, typing, cat;
+    const keyPhases: { dispatch: number; frame: number; post: number; total: number }[] = [];
     try {
       root.render(<EditorPane shell={shell} projectId={project} store={store} />);
       store.open({
@@ -206,10 +207,23 @@ export async function editorBenchmark(
           const expected = prefix + "line 1";
           const start = performance.now();
           if (!document.execCommand("insertText", false, "x")) throw new Error("Text input failed");
-          // oxlint-disable-next-line no-await-in-loop -- wait for this edit in both document and viewport
-          const end = await painted(
-            () => view.state.doc.line(1).text === expected && line()?.textContent === expected,
-          );
+          const dispatched = performance.now();
+          let firstMatch: number | undefined;
+          // oxlint-disable-next-line no-await-in-loop -- keep the existing state, glyph and post-render checks
+          const end = await painted(() => {
+            const matches =
+              view.state.doc.line(1).text === expected && line()?.textContent === expected;
+            if (matches) firstMatch ??= performance.now();
+            return matches;
+          });
+          if (firstMatch === undefined)
+            throw new Error("Key measurement did not see the expected glyph");
+          keyPhases.push({
+            dispatch: dispatched - start,
+            frame: firstMatch - dispatched,
+            post: end - firstMatch,
+            total: end - start,
+          });
           latencies.push(end - start);
         }
       });
@@ -230,7 +244,7 @@ export async function editorBenchmark(
     }
     const unifiedMs = await diffOpen(host, false);
     const splitMs = await diffOpen(host, true);
-    return { openMs, keys, typing, cat, unifiedMs, splitMs };
+    return { openMs, keys, typing, cat, unifiedMs, splitMs, keyPhases };
   } finally {
     host.remove();
   }
