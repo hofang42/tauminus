@@ -3,7 +3,7 @@
 name: Agent attention verification
 on:
   push:
-    branches: [verify/500-attention-7c5612a7]
+    branches: [verify/500-attention-f424d412]
 permissions:
   contents: read
 jobs:
@@ -17,10 +17,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 7c5612a7d635c7e9c8aa40c2076b6371d12ee025
+          ref: f424d4128bb7c24262cb26195f6277202326e06c
           persist-credentials: false
       - name: Confirm source
-        run: test "$(git rev-parse HEAD)" = 7c5612a7d635c7e9c8aa40c2076b6371d12ee025
+        run: test "$(git rev-parse HEAD)" = f424d4128bb7c24262cb26195f6277202326e06c
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
