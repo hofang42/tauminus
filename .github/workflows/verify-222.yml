@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: PR 222 benchmark verification
+on:
+  push:
+    branches: ["verify/222-workbench-e06c3ed4"]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: "e06c3ed4909b645af71c9735191c8ed539def033"
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - name: Check the original Workbench failure at matching main
+        working-directory: apps/desktop
+        run: |
+          git switch --detach f7e52303b2dbf743cc5619c7a0490e55968d9e3d
+          if pnpm typecheck > "$RUNNER_TEMP/base-type.log" 2>&1; then
+            cat "$RUNNER_TEMP/base-type.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/base-type.log"
+          grep -F "src/bench/editor.tsx" "$RUNNER_TEMP/base-type.log"
+          grep -F "src/bench/run.test.tsx" "$RUNNER_TEMP/base-type.log"
+          grep -F "src/bench/run.ts" "$RUNNER_TEMP/base-type.log"
+          git switch --detach e06c3ed4909b645af71c9735191c8ed539def033
+      - name: Typecheck the repaired desktop
+        working-directory: apps/desktop
+        run: pnpm typecheck
+      - name: Run terminal and editor budget boundaries
+        run: python -B -m unittest discover -s ci -p "bench*_test.py"
+      - name: Check scoped typed lint and formatting
+        working-directory: apps/desktop
+        run: |
+          pnpm exec oxlint --type-aware --deny-warnings src/bench/editor.tsx src/bench/run.ts src/bench/run.test.tsx
+          pnpm exec oxfmt --check src/bench/editor.tsx src/bench/run.ts src/bench/run.test.tsx
+      - name: Install Chromium
+        working-directory: apps/desktop
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Run the complete benchmark fixtures
+        working-directory: apps/desktop
+        env:
+          VITE_TAUMINUS_BENCH: "1"
+        run: pnpm exec vitest run --maxWorkers=1 --no-file-parallelism src/bench
+      - name: Build the native benchmark frontend
+        working-directory: apps/desktop
+        env:
+          VITE_TAUMINUS_BENCH: "1"
+        run: pnpm exec vite build
