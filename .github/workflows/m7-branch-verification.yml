@@ -1,0 +1,27 @@
+name: M7 branch verification
+on:
+  push:
+    branches: [verify/185-m7-staged-save]
+permissions:
+  contents: read
+jobs:
+  openssh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install OpenSSH and native build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y openssh-server libudev-dev libssl-dev pkg-config
+          sudo install -d -m 0755 /run/sshd
+      - name: Verify all five M7 loopback tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          set -o pipefail
+          cargo test --locked -p tauminus-ssh --test openssh demo_m7 -- --test-threads=1 --nocapture | tee "$RUNNER_TEMP/m7-tests.log"
+          grep -q 'test result: ok. 5 passed; 0 failed' "$RUNNER_TEMP/m7-tests.log"
