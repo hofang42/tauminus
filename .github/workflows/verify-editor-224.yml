@@ -1,13 +1,13 @@
-name: Attribute the editor and language cold bytes
+name: Measure cold grammar and completion boundaries
 on:
   push:
-    branches: [verify/224-editor-feature-attribution]
+    branches: [verify/224-parser-and-completions]
 permissions:
   contents: read
 jobs:
   measure:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -17,8 +17,8 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile
-      - name: Attribute search and completion bytes without changing parsers
+      - name: Measure untouched search and complete mixed-language parsers
         run: |
           python ci/editor224_probe.py baseline
-          python ci/editor224_weights.py
+          python ci/editor224_completion_probe.py
           pnpm -C apps/desktop exec vitest run --project build --maxWorkers=1 src/features/editor/bundle.test.ts
