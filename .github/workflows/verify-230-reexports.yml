@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Desktop re-export verification
+on:
+  push:
+    branches: [verify/230-reexports-1014307f]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1014307fe885d8b2c3e3786024cd2a346e4be531
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 1014307fe885d8b2c3e3786024cd2a346e4be531
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm exec vite build
+      - run: pnpm test --project unit --maxWorkers=1
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm e2e demo-epic.spec.ts --workers=1
