@@ -14,14 +14,22 @@ const views: EditorView[] = [];
 function setup() {
   const pending = Promise.withResolvers<Search>();
   const load = vi.fn(() => pending.promise);
-  const createState = (doc: string) => EditorState.create({ doc, extensions: documentSearch(load) });
+  const createState = (doc: string) =>
+    EditorState.create({ doc, extensions: documentSearch(load) });
   const view = new EditorView({ parent: document.body, state: createState("apple pear apple") });
   views.push(view);
   view.focus();
-  return { view, load, createState, ready: async () => pending.resolve(await import("@codemirror/search")) };
+  return {
+    view,
+    load,
+    createState,
+    ready: async () => pending.resolve(await import("@codemirror/search")),
+  };
 }
 
-afterEach(() => { for (const view of views.splice(0)) view.destroy(); });
+afterEach(() => {
+  for (const view of views.splice(0)) view.destroy();
+});
 
 it("keeps the first letters typed into Find while the native panel loads", async () => {
   const { view, load, ready } = setup();
@@ -36,7 +44,9 @@ it("keeps the first letters typed into Find while the native panel loads", async
   await expect.element(find).toHaveValue("pear");
   await expect.element(find).toHaveFocus();
   await userEvent.keyboard("{Enter}");
-  expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe("pear");
+  expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe(
+    "pear",
+  );
 });
 
 it("highlights matches for a real selection without a search shortcut", async () => {
@@ -55,4 +65,30 @@ it("drops pending search for a document replaced in the same view", async () => 
   await new Promise(requestAnimationFrame);
   expect(view.dom.querySelector("input")).toBeNull();
   expect(view.state.doc.toString()).toBe("replacement");
+});
+
+it("moves to the result when Enter arrives before the search module", async () => {
+  const { view, ready } = setup();
+  await userEvent.keyboard("{Control>}f{/Control}pear{Enter}");
+  await ready();
+  await expect.poll(() => view.state.selection.main.from).toBe(6);
+  expect(view.state.selection.main.to).toBe(10);
+});
+
+it("keeps Go to line input while loading", async () => {
+  const { view, ready } = setup();
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "one\ntwo\nthree" } });
+  await userEvent.keyboard("{Control>}{Alt>}g{/Alt}{/Control}3{Enter}");
+  await ready();
+  await expect.poll(() => view.state.doc.lineAt(view.state.selection.main.head).number).toBe(3);
+});
+
+it("keeps focus in the editor when Escape cancels pending Find", async () => {
+  const { view, ready } = setup();
+  await userEvent.keyboard("{Control>}f{/Control}pear{Escape}");
+  await ready();
+  await new Promise(requestAnimationFrame);
+  expect(view.hasFocus).toBe(true);
+  expect(view.dom.querySelector("input")).toBeNull();
+  expect(view.state.doc.toString()).toBe("apple pear apple");
 });
