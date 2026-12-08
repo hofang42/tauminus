@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Tauminus contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from bench_session_load import check, cpu_percent, main
+from bench_session_load import CPU_BUDGET, EXPECTED_MISSES, RESOURCE_ISSUE, RSS_BUDGET, check, cpu_percent, main
 
 
 class LoadBudgetTest(unittest.TestCase):
@@ -23,18 +24,73 @@ class LoadBudgetTest(unittest.TestCase):
             "terminal_cap_reason": "cannot open more than 64 sessions",
         }
 
+    @patch.dict(EXPECTED_MISSES, clear=True)
     def test_strict_budgets_and_nearest_rank(self):
         self.assertEqual(check(self.report), [])
         self.assertEqual(self.report["status_p95_ms"], 99)
         for key, limit in (
             ("backend_idle_peak_rss_kib", 128 * 1024), ("idle_cpu_pct", 1),
-            ("idle_seconds", 59.999), ("status_ms", [1] * 37 + [100] * 3),
+            ("status_ms", [1] * 37 + [100] * 3),
             ("journal_readers", 19), ("webview_idle_peak_rss_kib", 0),
         ):
             with self.subTest(key=key):
                 self.assertEqual(len(check({**self.report, key: limit})), 1)
         with self.assertRaises(ValueError):
             check({**self.report, "status_ms": [1] * 39})
+
+    def run_report(self, **changes):
+        measured = {**self.report, "backend_idle_peak_rss_kib": 128 * 1024, "idle_cpu_pct": 1.0, **changes}
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as output:
+            with (
+                patch("sys.argv", ["bench", "desktop", tmp]),
+                patch("bench_session_load.measure", side_effect=lambda _app, _out, _scratch, report: report.update(measured)),
+            ):
+                status = main()
+            saved = json.loads((Path(tmp) / "session-load.json").read_text())
+        return status, saved, output.getvalue()
+
+    def test_two_known_misses_warn_and_keep_measurements(self):
+        status, report, log = self.run_report()
+        self.assertEqual(status, 0)
+        self.assertEqual(report["failed"], [])
+        self.assertEqual(report["expected_misses"], {RSS_BUDGET: RESOURCE_ISSUE, CPU_BUDGET: RESOURCE_ISSUE})
+        self.assertEqual(report["backend_idle_peak_rss_kib"], 128 * 1024)
+        self.assertEqual(report["idle_cpu_pct"], 1.0)
+        for name in (RSS_BUDGET, CPU_BUDGET):
+            self.assertIn(f"::warning::{name} missed ({RESOURCE_ISSUE})", log)
+
+    def test_passing_a_tracked_budget_requires_removing_its_expectation(self):
+        for key, value, passed, missed in (
+            ("backend_idle_peak_rss_kib", 128 * 1024 - 1, RSS_BUDGET, CPU_BUDGET),
+            ("idle_cpu_pct", 0.99, CPU_BUDGET, RSS_BUDGET),
+        ):
+            with self.subTest(key=key):
+                status, report, _ = self.run_report(**{key: value})
+                self.assertEqual(status, 1)
+                self.assertEqual(report["expected_misses"], {missed: RESOURCE_ISSUE})
+                self.assertEqual(report["failed"], [f"{passed} passed: remove the expected miss ({RESOURCE_ISSUE})"])
+
+    def test_known_resource_misses_do_not_mask_fixture_cap_or_latency_failures(self):
+        for key, value, failure in (
+            ("journal_readers", 19, "fixture population"),
+            ("webview_idle_peak_rss_kib", 0, "webview RSS observed"),
+            ("cap_reason", "", "65th stream refused"),
+            ("terminal_cap_reason", "", "65th stream refused"),
+            ("status_ms", [100] * 40, "event to Agents list p95 < 100 ms"),
+        ):
+            with self.subTest(key=key):
+                status, report, _ = self.run_report(**{key: value})
+                self.assertEqual(status, 1)
+                self.assertEqual(report["failed"], [failure])
+                self.assertEqual(set(report["expected_misses"]), {RSS_BUDGET, CPU_BUDGET})
+
+    def test_invalid_resource_observations_are_not_expected_budget_misses(self):
+        for key, value in (("idle_seconds", 59.999), ("idle_cpu_pct", -1), ("backend_idle_peak_rss_kib", 0)):
+            with self.subTest(key=key):
+                status, report, log = self.run_report(**{key: value})
+                self.assertEqual(status, 1)
+                self.assertTrue(report["failed"])
+                self.assertNotIn("::warning::", log)
 
     def test_timeout_keeps_the_completed_one_tab_sample(self):
         baseline = {"idle_seconds": 60.2, "backend_idle_peak_rss_kib": 180_000}
