@@ -19,7 +19,10 @@ function setup() {
   });
   const load = vi.fn<() => Promise<Search>>(() => pending);
   const createState = (doc: string) =>
-    EditorState.create({ doc, extensions: documentSearch(load) });
+    EditorState.create({
+      doc,
+      extensions: [EditorState.allowMultipleSelections.of(true), documentSearch(load)],
+    });
   const view = new EditorView({ parent: document.body, state: createState("apple pear apple") });
   views.push(view);
   view.focus();
@@ -100,7 +103,12 @@ it("keeps focus in the editor when Escape cancels pending Find", async () => {
 it("applies two early Mod-d commands in the same order as the native keymap", async () => {
   const { view, ready } = setup();
   const { selectNextOccurrence } = await import("@codemirror/search");
-  const reference = new EditorView({ state: EditorState.create({ doc: view.state.doc }) });
+  const reference = new EditorView({
+    state: EditorState.create({
+      doc: view.state.doc,
+      extensions: EditorState.allowMultipleSelections.of(true),
+    }),
+  });
   views.push(reference);
   selectNextOccurrence(reference);
   selectNextOccurrence(reference);
