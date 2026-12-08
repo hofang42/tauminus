@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-598-6262a86c7e1736d0d2ed25727f0305f0fc2dce1f
+  group: verify-598-158c0e21d124fde4d6c59a87fbb08ba72921eb57
   cancel-in-progress: false
 jobs:
   linux:
@@ -20,18 +20,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 6262a86c7e1736d0d2ed25727f0305f0fc2dce1f
+          ref: 158c0e21d124fde4d6c59a87fbb08ba72921eb57
           persist-credentials: false
       - name: Verify immutable source
         run: |
-          test "$(git rev-parse HEAD)" = "6262a86c7e1736d0d2ed25727f0305f0fc2dce1f"
+          test "$(git rev-parse HEAD)" = "158c0e21d124fde4d6c59a87fbb08ba72921eb57"
           test -z "$(git status --porcelain)"
           git show -s --format='%H %P %s'
           df -h .
       - name: Check inner-layer dependencies
         id: deps
         continue-on-error: true
-        run: cargo xtask deps
+        run: |
+          cargo xtask deps
+          grep -Fq 'pub source: Option<Box<dyn std::any::Any + Send + Sync>>' crates/tauminus-app/src/ports.rs
+          if grep -En '(std|tokio)::fs::File|PinnedUploadSource' crates/tauminus-app/src/ports.rs; then exit 1; fi
       - name: Install Linux development dependencies
         run: |
           sudo apt-get update -qq
@@ -80,7 +83,15 @@ jobs:
           run_one tauminus-app sync_preferences_read_legacy_keys_and_preserve_each_choice_on_save --lib
           run_one tauminus-sync two_devices_sync_through_a_bare_repository_that_holds_only_ciphertext --lib
           run_one tauminus-runtime only_marked_sessions_offer_their_creation_witness_for_agent_discovery --lib
+          run_one tauminus-pty successful_replacement_leaves_a_reused_staging_name_alone --lib
+          run_one tauminus-store earlier_unconfirmed_allows_reopen_as_legacy_proposals --lib
+          run_one tauminus-store a_write_failure_is_reported_and_a_later_append_can_recover --lib
+          run_one tauminus-store a_restarted_writer_requires_an_open_vault_to_compare_a_launch_binding --lib
+          run_one tauminus-ssh pending_upload_cleanup_preserves_unconfirmed_owners_and_allows_retry --lib
+          run_one tauminus-ssh cancelling_an_upload_with_a_locked_older_stage_revokes_its_writable_receipt --lib
+          run_one tauminus-ssh disconnected_write_or_pending_deletion_keeps_the_original_upload_selection --lib
           test -x /usr/sbin/sshd
+          run_one tauminus-ssh an_interrupted_upload_resumes_where_it_stopped --test sftp
           run_one tauminus-ssh a_disconnected_agent_upload_needs_a_new_selection_on_the_new_connection --test sftp
       - name: Compile the desktop client with its benchmark bridge
         id: desktop
@@ -125,5 +136,5 @@ jobs:
           DESKTOP_CLIPPY: ${{ steps.desktop_clippy.outcome }}
           CI: ${{ steps.ci.outcome }}
         run: |
-          echo "Source 6262a86c7e1736d0d2ed25727f0305f0fc2dce1f, deps=$DEPS, web_setup=$WEB, focused=$FOCUSED, desktop=$DESKTOP, desktop_clippy=$DESKTOP_CLIPPY, cargo_xtask_ci=$CI"
+          echo "Source 158c0e21d124fde4d6c59a87fbb08ba72921eb57, deps=$DEPS, web_setup=$WEB, focused=$FOCUSED, desktop=$DESKTOP, desktop_clippy=$DESKTOP_CLIPPY, cargo_xtask_ci=$CI"
           test "$DEPS" = success && test "$WEB" = success && test "$FOCUSED" = success && test "$DESKTOP" = success && test "$DESKTOP_CLIPPY" = success && test "$CI" = success
