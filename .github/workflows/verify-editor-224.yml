@@ -51,9 +51,9 @@ jobs:
           from pathlib import Path
           base=Path("apps/desktop")
           p=base/"node_modules/@codemirror/lang-markdown/dist/index.js"
-          with p.open("a") as f: f.write("\nexport const previewParser = /* @__PURE__ */parser.configure(GFM);\n")
+          with p.open("a") as f: f.write("\nexport function makePreviewParser(strike) {return parser.configure([GFM,strike]);}\n")
           p=base/"src/features/editor/markdown-preview.ts"
-          p.write_text(p.read_text().replace('import { GFM, parser } from "@lezer/markdown";','import { previewParser } from "@codemirror/lang-markdown";').replace('const previewParser = parser.configure(GFM);',''))
+          p.write_text(p.read_text().replace('import { GFM, parser } from "@lezer/markdown";','import { makePreviewParser } from "@codemirror/lang-markdown";').replace('parser.configure([GFM,singleStrike])','makePreviewParser(singleStrike)'))
           PY
           pnpm -C apps/desktop exec vitest run --project build --maxWorkers=1 src/features/editor/bundle.test.ts
       - name: Verify the shared grammar entry in Chromium
