@@ -1,0 +1,89 @@
+name: App boundary and native publication checks
+on:
+  push:
+    branches: [test/598-app-boundaries]
+permissions:
+  contents: read
+concurrency:
+  group: verify-598-e82310d9971e13749489ba284041b6ed64dde0a8
+  cancel-in-progress: false
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: e82310d9971e13749489ba284041b6ed64dde0a8
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "e82310d9971e13749489ba284041b6ed64dde0a8"
+          test -z "$(git status --porcelain)"
+          git show -s --format='%H %P %s'
+          df -h .
+      - name: Check inner-layer dependencies
+        id: deps
+        continue-on-error: true
+        run: cargo xtask deps
+      - name: Install Linux development dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev openssh-server busybox-static socat tmux mosh zlib1g-dev
+          echo 'TAUMINUS_BUSYBOX=/bin/busybox' >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Prepare web checks
+        id: web_setup
+        continue-on-error: true
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --dir apps/desktop exec playwright install --with-deps chromium
+          git diff --exit-code
+      - name: Exercise receiving behavior and dependency rule
+        id: focused
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_one() {
+            cargo test --locked -p "$1" "${@:3}" "$2" | tee "$RUNNER_TEMP/598-case.log"
+            grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/598-case.log"
+          }
+          run_one xtask app_rand_may_sample_in_memory_but_must_get_os_entropy_from_an_adapter
+          run_one tauminus-pty download_stage_releases_only_the_name_it_still_owns --lib
+          run_one tauminus-pty replacement_queue_reports_which_bytes_reached_the_destination --lib
+          run_one tauminus-pty cleanup_does_not_identify_an_occupied_recovery_path_as_the_original --lib
+          run_one tauminus-pty a_destination_directory_sync_error_retains_the_original_and_unconfirmed_record --lib
+          run_one tauminus-app a_stop_after_download_publication_keeps_the_completed_row_and_warning --lib
+          run_one tauminus-app a_successfully_published_download_preserves_a_reused_private_stage_path --lib
+          run_one tauminus-app project_download_classifies_the_copied_prefix_across_short_reads --lib
+          run_one tauminus-app project_downloads_use_the_transfer_queue_and_confined_handle --lib
+          run_one tauminus-app agent_upload_reports_a_private_sanitized_destination_in_the_transfer_queue --lib
+          run_one tauminus-app a_plain_agent_starts_attached_and_leaves_when_its_pty_ends --lib
+          run_one tauminus-app named_workspaces_remap_diff_openers_and_unreadable_tab_reports_on_every_open --lib
+          run_one tauminus-app the_partial_file_is_private_exclusive_and_named_at_random --lib
+          run_one tauminus-ssh published_download_attempts_both_record_removals_and_preserves_earlier_warnings --lib
+      - name: Run complete workspace CI
+        id: ci
+        continue-on-error: true
+        run: cargo xtask ci
+      - name: Record gate outcomes
+        if: ${{ always() }}
+        env:
+          DEPS: ${{ steps.deps.outcome }}
+          WEB: ${{ steps.web_setup.outcome }}
+          FOCUSED: ${{ steps.focused.outcome }}
+          CI: ${{ steps.ci.outcome }}
+        run: |
+          echo "Source e82310d9971e13749489ba284041b6ed64dde0a8, deps=$DEPS, web_setup=$WEB, focused=$FOCUSED, cargo_xtask_ci=$CI"
+          test "$DEPS" = success && test "$WEB" = success && test "$FOCUSED" = success && test "$CI" = success
