@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Phone notification review verification
+on:
+  push:
+    branches: [verify/214-notices-78c33663]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 78c33663f953f4303426a5367d9a463e34e12a3c
+          persist-credentials: false
+      - name: Verify checked-out commit
+        run: test "$(git rev-parse HEAD)" = 78c33663f953f4303426a5367d9a463e34e12a3c
+      - name: Install desktop native libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev
+      - name: Prepare frontend placeholder
+        run: mkdir -p apps/desktop/dist && touch apps/desktop/dist/index.html
+      - name: Run all agent notification tests
+        run: |
+          set -o pipefail
+          cargo test --locked -p tauminus-desktop --lib notices::agents::tests:: | tee "$RUNNER_TEMP/agent-notices.log"
+          grep -Fq 'test result: ok. 4 passed; 0 failed' "$RUNNER_TEMP/agent-notices.log"
