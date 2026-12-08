@@ -167,6 +167,7 @@ patchedDependencies:
   '@codemirror/lang-html@6.4.12': 355fceaff86bb0472c235c9417d7a3037d7e0d0dc58c21f8f7f52aa831074add
   '@codemirror/lang-javascript@6.2.5': cda24c22b22f8c66d0fc05e573ee21ae13c682f0fd46396e46057505992b4230
   '@codemirror/lang-markdown@6.5.3': 843ed43679a4519211f35a5b35f3c8ebf763a30ff0b6f03890dae7c5439bfec2
+  '@xterm/xterm@6.0.0': a04b883923b35500f3bd2688b6a3feb3a46711d139573f13c92c04678cdb3989
   marked@17.0.4: 517655fbe41bd9bd0b9ca26dc23c441256343cfe53852a58c5d1b67c23b5032d
 
 importers:
@@ -268,7 +269,7 @@ importers:
         version: 6.0.0
       '@xterm/xterm':
         specifier: 6.0.0
-        version: 6.0.0
+        version: 6.0.0(patch_hash=a04b883923b35500f3bd2688b6a3feb3a46711d139573f13c92c04678cdb3989)
       marked:
         specifier: 17.0.4
         version: 17.0.4(patch_hash=517655fbe41bd9bd0b9ca26dc23c441256343cfe53852a58c5d1b67c23b5032d)
@@ -3107,7 +3108,7 @@ snapshots:
 
   '@xterm/headless@6.0.0': {}
 
-  '@xterm/xterm@6.0.0': {}
+  '@xterm/xterm@6.0.0(patch_hash=a04b883923b35500f3bd2688b6a3feb3a46711d139573f13c92c04678cdb3989)': {}
 
   acorn-jsx@5.3.2(acorn@8.19.0):
     dependencies:
