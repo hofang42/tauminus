@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Rebuild policy verification
+on:
+  push:
+    branches: [verify/230-3b672045]
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 3b67204574b58a984b2ceb73fa3962134532eb4a
+          persist-credentials: false
+      - name: Verify PR source
+        run: test "$(git rev-parse HEAD)" = 3b67204574b58a984b2ceb73fa3962134532eb4a
+      - name: Check retired APIs
+        run: |
+          python3 -B ci/check_retired_test.py
+          python3 -B ci/check_retired.py
+      - name: REUSE compliance
+        uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5
+      - name: Spelling
+        if: success() || failure()
+        uses: crate-ci/typos@276087d9a4f06398b3e04825487805e2d7375888
