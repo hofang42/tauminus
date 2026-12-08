@@ -1,0 +1,45 @@
+name: Local replacement outcome verification
+on:
+  push:
+    branches: [test/608-published-replacement]
+permissions:
+  contents: read
+jobs:
+  replacement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cfbc8ba56b736d6a86ee1ed769886cfcd79893dc
+          persist-credentials: false
+      - name: Verify source and prepare disposable test paths
+        run: |
+          test "$(git rev-parse HEAD)" = "cfbc8ba56b736d6a86ee1ed769886cfcd79893dc"
+          git show -s --format='%H %s'
+          mkdir -m 700 "$RUNNER_TEMP/replacement-tests"
+          echo "TMPDIR=$RUNNER_TEMP/replacement-tests" >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y libudev-dev libssl-dev openssh-server
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Exercise native replacement and queue outcomes
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_one() {
+            cargo test --locked -p "$1" --lib "$2" -- --exact --nocapture | tee "$RUNNER_TEMP/fixture.log"
+            grep -q 'test result: ok. 1 passed;' "$RUNNER_TEMP/fixture.log"
+          }
+          run_one tauminus-pty local_fs::tests::replacement_queue_reports_which_bytes_reached_the_destination
+          run_one tauminus-pty local_fs::replacement::tests::a_destination_directory_sync_error_retains_the_original_and_unconfirmed_record
+          run_one tauminus-pty local_fs::replacement::tests::cleanup_does_not_identify_an_occupied_recovery_path_as_the_original
+          run_one tauminus-app files::tests::a_stop_after_download_publication_keeps_the_completed_row_and_warning
+          run_one tauminus-ssh sftp::transfer::tests::published_download_attempts_both_record_removals_and_preserves_earlier_warnings
+      - name: Check local replacement regressions
+        run: cargo test --locked -p tauminus-pty --lib local_fs::replacement::
+      - name: Lint the affected crates
+        run: cargo clippy --locked -p tauminus-pty -p tauminus-ssh -p tauminus-app --lib --tests --no-deps -- -D warnings
