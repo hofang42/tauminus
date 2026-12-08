@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Phone Terminal IPC verification
+on:
+  push:
+    branches: [verify/214-ipc-e9153b8f]
+permissions:
+  contents: read
+jobs:
+  ipc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: e9153b8f516c72afeb17be6418c2fd908f70facd
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Reproduce the reviewed assertion
+        run: |
+          git switch --detach 1bb16746648be5ae27569f6d2bc5a4577c4d9049
+          if pnpm -C apps/desktop exec vitest run --project unit src/ipc/agents.test.ts --maxWorkers=1 --reporter=verbose > "$RUNNER_TEMP/seen-red.log" 2>&1; then
+            cat "$RUNNER_TEMP/seen-red.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/seen-red.log"
+          grep -Fq 'names the session by its whole key for cancel, resume and seen' "$RUNNER_TEMP/seen-red.log"
+          grep -Fq 'toHaveBeenCalledWith' "$RUNNER_TEMP/seen-red.log"
+          grep -Fq 'null' "$RUNNER_TEMP/seen-red.log"
+      - name: Verify the fixed binding expectations
+        run: |
+          git switch --detach e9153b8f516c72afeb17be6418c2fd908f70facd
+          test "$(git rev-parse HEAD)" = e9153b8f516c72afeb17be6418c2fd908f70facd
+          pnpm -C apps/desktop exec vitest run --project unit src/ipc/agents.test.ts --maxWorkers=1 --reporter=verbose
+      - name: Run frontend unit project
+        run: pnpm -C apps/desktop exec vitest run --project unit --maxWorkers=1
+      - name: Lint and format reviewed file
+        if: ${{ !cancelled() }}
+        run: |
+          pnpm -C apps/desktop exec oxlint --type-aware --deny-warnings src/ipc/agents.test.ts
+          pnpm -C apps/desktop exec oxfmt --check src/ipc/agents.test.ts
