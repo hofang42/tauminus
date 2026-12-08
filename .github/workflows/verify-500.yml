@@ -1,0 +1,70 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Agent attention verification
+on:
+  push:
+    branches: [verify/500-attention-d63fd952]
+permissions:
+  contents: read
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d63fd952fb05dce4d11b12653a65afe81a317171
+          persist-credentials: false
+      - name: Confirm source
+        run: test "$(git rev-parse HEAD)" = d63fd952fb05dce4d11b12653a65afe81a317171
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - name: TypeScript
+        run: pnpm -C apps/desktop typecheck
+      - name: Format and lint changed TypeScript
+        if: ${{ !cancelled() }}
+        run: |
+          cd apps/desktop
+          pnpm exec oxfmt --check src/features/agents src/ipc/agents.ts src/ipc/fake-agents.ts src/features/terminal/activity.ts src/features/terminal/controller.ts src/features/workspace/PaneTree.tsx src/features/workspace/TabStrip.tsx src/app/window-state.ts
+          pnpm exec oxlint --type-aware --deny-warnings src/features/agents src/ipc/agents.ts src/ipc/fake-agents.ts src/features/terminal/activity.ts src/features/terminal/controller.ts src/features/workspace/PaneTree.tsx src/features/workspace/TabStrip.tsx src/app/window-state.ts
+      - name: Install browser
+        id: chrome
+        if: ${{ !cancelled() }}
+        run: pnpm -C apps/desktop exec playwright install --with-deps chromium
+      - name: Build the desktop frontend
+        if: ${{ !cancelled() }}
+        run: pnpm -C apps/desktop exec vite build --mode e2e
+      - name: Baseline and agent store
+        if: ${{ !cancelled() }}
+        run: pnpm -C apps/desktop exec vitest run --project unit --maxWorkers=1 agents-store.test.ts
+      - name: Routed pane and tab marks in Chromium
+        if: ${{ !cancelled() && steps.chrome.outcome == 'success' }}
+        run: pnpm -C apps/desktop exec vitest run --project browser --maxWorkers=1 AgentsRegion.open.test.tsx AgentsRegion.test.tsx
+      - name: Install native libraries
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev
+      - name: Rust formatting
+        if: ${{ !cancelled() }}
+        run: cargo fmt --all --check
+      - name: Agent row transitions
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p tauminus-app --lib agents::tests:: -- --nocapture
+      - name: Notification receiver and quiet mode
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p tauminus-desktop --lib notices::agents::tests:: -- --nocapture
+      - name: Export and compare TypeScript bindings
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p tauminus-desktop --lib export_typescript_bindings
+          git diff --exit-code -- apps/desktop/src/ipc/bindings.ts
