@@ -1,0 +1,69 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Updater receiver fixtures for 598
+on:
+  push:
+    branches: ["verify/598-updater-receivers/**"]
+permissions:
+  contents: read
+jobs:
+  receiver:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CANDIDATE: "8d0f0e34752360fb9824171a20feae3282653663"
+    steps:
+      - name: Check out the candidate itself
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - name: Verify candidate and toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git log -1 --format='%H %s'
+          git ls-tree "$CANDIDATE" -- apps/desktop/src-tauri/src/update.rs apps/desktop/src-tauri/src/update/tests.rs
+          test "$(git hash-object apps/desktop/src-tauri/src/update.rs)" = "3c1753a80a4b9cf27a25e2e30d6faa875e414fb4"
+          test "$(git hash-object apps/desktop/src-tauri/src/update/tests.rs)" = "2e1161fa601669cecddebb1a57e1f62766fc1e8a"
+          rustc -vV
+      - name: Run the selected native updater fixtures
+        shell: python
+        run: |
+          import os
+          import platform
+          import re
+          import subprocess
+          tests = [
+              "staged_download_defers_install_until_confirmed_restart",
+              "later_persists_staged_update_and_applies_on_offline_relaunch",
+              "failed_postponed_launch_keeps_recoverable_bundle_without_looping_and_allows_offline_retry",
+              "update_restart_refuses_when_no_update_is_ready",
+              "update_version_reports_running_package_version",
+          ]
+          count = 0
+          for name in tests:
+              full = f"update::tests::signed::{name}"
+              args = ["cargo", "test", "--locked", "-p", "tauminus-desktop", "--lib", full,
+                      "--", "--exact", "--test-threads=1", "--color", "never"]
+              print("Running " + full, flush=True)
+              proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                      text=True, encoding="utf-8", errors="replace")
+              matched = False
+              summary = False
+              for line in proc.stdout:
+                  print(line, end="", flush=True)
+                  matched |= bool(re.fullmatch(r"test " + re.escape(full) + r" \.\.\. ok", line.strip()))
+                  summary |= bool(re.match(r"test result: ok\. 1 passed; 0 failed;", line.strip()))
+              if proc.wait() or not matched or not summary:
+                  raise SystemExit(f"Missing a successful execution of {full}")
+              count += 1
+          print(f"RECEIVERS {os.environ['CANDIDATE']} {platform.platform()} {platform.machine()} {count}/{len(tests)}")
