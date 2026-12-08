@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Queue keyboard acceptance
+on:
+  push:
+    branches: [verify/190-queue-aa9e198f]
+permissions:
+  contents: read
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: aa9e198fad987047e36a4edef630cb9ab88e21a8
+          persist-credentials: false
+      - name: Confirm source
+        run: test "$(git rev-parse HEAD)" = aa9e198fad987047e36a4edef630cb9ab88e21a8
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - name: TypeScript
+        run: pnpm -C apps/desktop typecheck
+      - name: Formatting and type-aware lint
+        if: ${{ !cancelled() }}
+        run: |
+          cd apps/desktop
+          pnpm exec oxfmt --check e2e/transfer-queue.spec.ts
+          pnpm exec oxlint --type-aware --deny-warnings e2e/transfer-queue.spec.ts
+      - name: Install Chromium
+        id: chromium
+        if: ${{ !cancelled() }}
+        run: pnpm -C apps/desktop exec playwright install --with-deps chromium
+      - name: Build the desktop E2E frontend
+        id: build
+        if: ${{ !cancelled() }}
+        run: pnpm -C apps/desktop exec vite build --mode e2e
+      - name: Traverse and act on the transfer queue with one Chromium worker
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' && steps.build.outcome == 'success' }}
+        run: pnpm -C apps/desktop exec playwright test e2e/transfer-queue.spec.ts --workers=1 --repeat-each=3 --retries=0 --timeout=120000
