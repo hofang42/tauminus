@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Verify native session-load lint and budget decisions
+on:
+  push:
+    branches: ["verify/532-lint-4b1b76a2"]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: "4b1b76a2f562966c8703285cce26f29d4c0450b3"
+          persist-credentials: false
+      - name: Check source identity and budget boundaries
+        run: |
+          test "$(git rev-parse HEAD)" = "4b1b76a2f562966c8703285cce26f29d4c0450b3"
+          python3 -B -m unittest discover -s ci -p 'bench*_test.py'
+      - name: Install desktop libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev
+          mkdir -p apps/desktop/dist
+          rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Lint the native session-load harness
+        run: cargo clippy -p tauminus-desktop --all-targets --features bench-session-load --locked -- -D warnings
