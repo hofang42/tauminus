@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Windows SDK 589 old SDK comparison
+on:
+  push:
+    branches: [verify/589-msvc-old-sdk-733be291]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 170
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: 1
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 1
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+      CARGO_TERM_COLOR: never
+      RUST_TEST_THREADS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select the exact candidate and pinned Rust compiler
+        shell: pwsh
+        run: |
+          Copy-Item ".github/verification/windows-sdk-589-control.*" -Destination "$env:RUNNER_TEMP/"
+          git checkout --detach b0972e4e07866dbcac594fd5b1e0b0a1b7fb605e
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup show active-toolchain
+      - name: Compare the 20 failed tests on the previous Windows SDK
+        shell: pwsh
+        run: python -u "$env:RUNNER_TEMP/windows-sdk-589-control.py"
+      - name: Preserve compiler diagnostics and test outcomes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-589-baseline
+          path: verification-589-control/
+          if-no-files-found: warn
