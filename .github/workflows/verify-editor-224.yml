@@ -1,0 +1,27 @@
+name: Measure production Markdown and completion modules
+on:
+  push:
+    branches: [verify/224-markdown-grammar-and-preview]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: python ci/editor224_split_sources.py
+      - run: pnpm -C apps/desktop exec playwright install --with-deps chromium
+      - run: pnpm -C apps/desktop exec vitest run --project browser --maxWorkers=1 src/features/editor/search.test.tsx
+      - name: Measure editor, grammar and automatic preview
+        run: |
+          python ci/editor224_probe.py baseline
+          pnpm -C apps/desktop exec vitest run --project build --maxWorkers=1 src/features/editor/bundle.test.ts
+          node apps/desktop/editor224-journeys.mjs
