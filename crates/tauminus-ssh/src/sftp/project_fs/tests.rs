@@ -2609,7 +2609,7 @@ async fn discard_preserves_exclusive_and_legacy_swap_receipts_without_a_safe_mov
     use sha2::{Digest as _, Sha256};
     use tauminus_app::ports::{HostCopy, TransferJob};
     let target = "/project/recovered";
-    let aside = "/project/recovered.tauminus-old-1234";
+    let aside = "/project/recovered.tauminus-old-0000000000001234";
     for (version, restored_before_reconnect, recovered) in [
         ("tauminus-swap 5", false, false),
         ("tauminus-exclusive-swap 6", false, false),

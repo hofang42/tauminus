@@ -5,7 +5,7 @@ use super::*;
 use crate::sftp::{CHUNK, transfer::publish_new};
 use std::time::Duration;
 use tauminus_app::ports::SftpError;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
@@ -23,10 +23,11 @@ async fn frame(input: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Vec<u8>>
 
 // Delay each complete reply from the wire peer by the same RTT. Continue
 // receiving the next replies while earlier ones are in transit.
-async fn delayed(peer: Peer, rtt: Duration) -> (Sftp, Arc<AtomicUsize>) {
+async fn delayed(
+    link: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    rtt: Duration,
+) -> (Sftp, Arc<AtomicUsize>) {
     let (client, wire) = tokio::io::duplex(256 * 1024);
-    let (link, server) = tokio::io::duplex(256 * 1024);
-    tokio::spawn(server::run(server, peer));
     let (mut requests, mut client_out) = tokio::io::split(wire);
     let (mut responses, mut server_in) = tokio::io::split(link);
     let pending = Arc::new(AtomicUsize::new(0));
@@ -112,7 +113,9 @@ async fn sample(
     let reads = peer.reads.clone();
     let writes = peer.writes.clone();
     let copies = peer.copy_calls.clone();
-    let (session, peak) = delayed(peer, rtt).await;
+    let (link, server) = tokio::io::duplex(256 * 1024);
+    tokio::spawn(server::run(server, peer));
+    let (session, peak) = delayed(link, rtt).await;
     assert_eq!(
         (
             session.copy_data,
@@ -254,6 +257,78 @@ async fn measure_exclusive_copy() {
                 run.peak,
                 run.elapsed.as_millis()
             );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "wall-clock measurement with a local OpenSSH subsystem"]
+#[expect(
+    clippy::print_stdout,
+    reason = "report the actual subsystem measurement"
+)]
+async fn measure_openssh_exclusive_copy() {
+    use std::process::Stdio;
+    let binary =
+        std::env::var_os("TAUMINUS_SFTP_SERVER").expect("set TAUMINUS_SFTP_SERVER to sftp-server");
+    let size = 2 * 1024 * 1024_usize;
+    let data: Vec<_> = (0..size)
+        .map(|i| (i ^ (i >> 9) ^ (i >> 17)).to_le_bytes()[0])
+        .collect();
+    let rtt = Duration::from_millis(50);
+    for extension in [false, true] {
+        for _ in 0..3 {
+            let scratch = std::env::temp_dir().join(format!(
+                "tauminus-openssh-copy-{:016x}",
+                rand::random::<u64>()
+            ));
+            std::fs::create_dir(&scratch).unwrap();
+            std::fs::write(scratch.join("stage"), &data).unwrap();
+            let mut allowed = String::from("open,close,read,write,lstat,fstat,fsetstat,remove");
+            if extension {
+                allowed.push_str(",copy-data");
+            }
+            let mut child = tokio::process::Command::new(&binary)
+                .current_dir(&scratch)
+                .args(["-p", &allowed])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let link = tokio::io::join(child.stdout.take().unwrap(), child.stdin.take().unwrap());
+            let (session, peak) = delayed(link, rtt).await;
+            assert_eq!(session.copy_data, extension);
+            assert!(!session.hardlink);
+            assert_eq!((session.read_len, session.write_len), (CHUNK, CHUNK));
+            let probe = Instant::now();
+            session.raw.lstat("stage").await.unwrap();
+            let measured = probe.elapsed();
+            let start = Instant::now();
+            publish_new(
+                &session,
+                "stage",
+                "final",
+                &scratch.join("receipt"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            let elapsed = start.elapsed();
+            assert_eq!(std::fs::read(scratch.join("final")).unwrap(), data);
+            assert!(!scratch.join("stage").exists());
+            println!(
+                "OpenSSH bytes={size} block={CHUNK} reply_delay_ms=50 copy_data={extension} probe_rtt_us={} peak={} elapsed_ms={}",
+                measured.as_micros(),
+                peak.load(Ordering::SeqCst),
+                elapsed.as_millis()
+            );
+            drop(session);
+            child.kill().await.unwrap();
+            std::fs::remove_file(scratch.join("final")).unwrap();
+            std::fs::remove_dir(scratch).unwrap();
         }
     }
 }
