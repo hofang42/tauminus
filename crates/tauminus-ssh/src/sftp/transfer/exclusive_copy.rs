@@ -16,7 +16,13 @@ pub(super) async fn copy(
     size: u64,
     cancelled: &(impl Fn() -> bool + Sync),
 ) -> Result<(), SftpError> {
-    let check = || if cancelled() { Err(SftpError::Cancelled) } else { Ok(()) };
+    let check = || {
+        if cancelled() {
+            Err(SftpError::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
     let mut offset = 0;
     while sftp.copy_data && offset < size {
         check()?;
@@ -39,7 +45,9 @@ pub(super) async fn copy(
                 // Some servers decline an extension with a generic failure.
                 // Only switch protocols if this range left the handle intact.
                 let attrs = sftp.raw.fstat(output).await.map_err(server_error)?.attrs;
-                if attrs.size == Some(offset) { break; }
+                if attrs.size == Some(offset) {
+                    break;
+                }
                 return Err(server_error(RawError::Status(status)));
             }
             _ => return Err(server_error(RawError::Status(status))),
@@ -53,7 +61,12 @@ pub(super) async fn copy(
                 return Ok(Vec::new());
             }
             let count = u32::try_from((size - at).min(u64::from(chunk))).unwrap_or(chunk);
-            let data = sftp.raw.read(source, at, count).await.map_err(server_error)?.data;
+            let data = sftp
+                .raw
+                .read(source, at, count)
+                .await
+                .map_err(server_error)?
+                .data;
             if data.is_empty() || data.len() > count as usize {
                 return Err(SftpError::Changed);
             }
@@ -68,7 +81,13 @@ pub(super) async fn copy(
         while offset < size {
             check()?;
             let next = offset + data.len() as u64;
-            let write = async { sftp.raw.write(output, offset, data).await.map(drop).map_err(server_error) };
+            let write = async {
+                sftp.raw
+                    .write(output, offset, data)
+                    .await
+                    .map(drop)
+                    .map_err(server_error)
+            };
             ((), data) = tokio::try_join!(write, read(next))?;
             offset = next;
         }

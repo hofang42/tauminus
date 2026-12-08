@@ -2718,6 +2718,9 @@ enum OpenHandle {
 
 #[derive(PartialEq, Eq)]
 enum PeerFailure {
+    CancelPublicWrite,
+    CopyPartial,
+    CopySecondDenied,
     LinkUnsupported,
     Write,
     Rename,
@@ -3157,6 +3160,9 @@ impl Handler for Peer {
     ) -> Result<Status, Self::Error> {
         self.record("write");
         let path = self.file_handle(&handle, OpenFlags::WRITE)?.to_owned();
+        if path == "/project/final" && offset != self.existing(&path)?.data.len() as u64 {
+            return Err(StatusCode::Failure.into());
+        }
         if self.failure == Some(PeerFailure::FreeWriteRefused)
             && ["/project/first", "/project/second"].contains(&path.as_str())
         {
@@ -3204,7 +3210,9 @@ impl Handler for Peer {
         }
         node.data[start..end].copy_from_slice(&data);
         node.attrs.mtime = Some(11);
-        if path == "/project/final" && let Some(stop) = self.cancel_public_write.take() {
+        if path == "/project/final"
+            && let Some(stop) = self.cancel_public_write.take()
+        {
             stop.send(()).unwrap();
         }
         if partial_extension {
@@ -3511,27 +3519,47 @@ impl Handler for Peer {
         request: String,
         data: Vec<u8>,
     ) -> Result<Packet, Self::Error> {
-        self.record(if request == "copy-data" { "copy-data" } else { "extended" });
+        self.record(if request == "copy-data" {
+            "copy-data"
+        } else {
+            "extended"
+        });
         let mut data = data.as_slice();
         match request.as_str() {
             "copy-data" if self.extensions.copy_data == Some(true) => {
                 let from = take_string(&mut data);
-                let at = usize::try_from(u64::from_be_bytes(data[..8].try_into().unwrap())).unwrap();
-                let count = usize::try_from(u64::from_be_bytes(data[8..16].try_into().unwrap())).unwrap();
+                let at =
+                    usize::try_from(u64::from_be_bytes(data[..8].try_into().unwrap())).unwrap();
+                let count =
+                    usize::try_from(u64::from_be_bytes(data[8..16].try_into().unwrap())).unwrap();
                 data = &data[16..];
                 let to = take_string(&mut data);
-                let offset = usize::try_from(u64::from_be_bytes(data[..8].try_into().unwrap())).unwrap();
+                let offset =
+                    usize::try_from(u64::from_be_bytes(data[..8].try_into().unwrap())).unwrap();
                 data = &data[8..];
-                let src = &self.existing(self.file_handle(&from, OpenFlags::READ)?)?.data;
+                let src = &self
+                    .existing(self.file_handle(&from, OpenFlags::READ)?)?
+                    .data;
                 let end = if count == 0 { src.len() } else { at + count };
                 let bytes = src.get(at..end).ok_or(StatusCode::Failure)?.to_vec();
                 let path = self.file_handle(&to, OpenFlags::WRITE)?.to_owned();
                 let destination = self.files.get_mut(&path).unwrap();
                 destination.payload_started = true;
+                if self.failure == Some(PeerFailure::CopySecondDenied) && at > 0 {
+                    return Err(StatusCode::PermissionDenied.into());
+                }
+                if self.failure == Some(PeerFailure::CopyPartial) {
+                    destination
+                        .data
+                        .extend_from_slice(&bytes[..bytes.len() / 2]);
+                    return Err(StatusCode::Failure.into());
+                }
                 let end = offset + bytes.len();
                 destination.data.resize(destination.data.len().max(end), 0);
                 destination.data[offset..end].copy_from_slice(&bytes);
-                if path == "/project/final" && let Some(stop) = self.cancel_public_write.take() {
+                if path == "/project/final"
+                    && let Some(stop) = self.cancel_public_write.take()
+                {
                     stop.send(()).unwrap();
                 }
             }

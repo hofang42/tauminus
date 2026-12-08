@@ -32,5 +32,9 @@ jobs:
         run: |
           cargo test --locked -p tauminus-ssh --lib
           cargo test --locked -p tauminus-ssh --lib measure_exclusive_copy -- --ignored --nocapture
+      - name: Check formatting and exercise the OpenSSH integration suite
+        run: |
+          cargo fmt --all -- --check
+          cargo test --locked -p tauminus-ssh --test sftp -- --test-threads=1
       - name: Lint changed crate
         run: cargo clippy --locked -p tauminus-ssh --all-targets --no-deps -- -D warnings
