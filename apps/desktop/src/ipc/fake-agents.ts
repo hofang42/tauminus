@@ -119,7 +119,7 @@ export class FakeAgents implements AgentsClient {
         busy: false,
       };
     }
-    if (row.source === "screen" || row.source === "weak" || row.source === "process") {
+    if (row.source !== "hook" && row.source !== "osc7501") {
       return {
         kind: "skipped",
         reason: "the agent's status is read from its screen only",
@@ -226,8 +226,9 @@ export class FakeAgents implements AgentsClient {
       (patch.result !== old.result ||
         (patch.activity !== undefined && patch.activity !== old.activity) ||
         old.stale);
+    const unseen = patch.result === "completed" || patch.result === "failed";
     this.#change(key, {
-      ...(ended ? { phoneUnseen: patch.result === "completed" || patch.result === "failed" } : {}),
+      ...(ended || patch.result === null ? { unseen, phoneUnseen: unseen } : {}),
       resultSerial: ended ? (BigInt(old.resultSerial) + 1n).toString() : old.resultSerial,
       stale: false,
       changedMs: this.now,
@@ -341,6 +342,7 @@ export class FakeAgents implements AgentsClient {
       confirmedMs: this.now,
       attached: plain,
       unseen: false,
+      phoneUnseen: false,
       resultSerial: "0",
       cancelReport: 0,
       conversation,

@@ -3,7 +3,7 @@
 
 import { beforeEach, expect, it } from "vitest";
 
-import { type AgentRowView, type AgentStartView, applyAgentEvent } from "./agents.ts";
+import { type AgentRowView, type AgentStartView, agentKeyId, applyAgentEvent } from "./agents.ts";
 import { FakeAgents, HOOKS_TRACKED, MAX_ATTACHED, NOTHING_TRACKED } from "./fake-agents.ts";
 
 const request: AgentStartView = {
@@ -92,4 +92,75 @@ it("resumes only a session with a conversation, in a new row", async () => {
     conversation: "c0ffee",
     projectId: "shop",
   });
+});
+
+it.each([
+  ["hook", "allowed"],
+  ["osc7501", "allowed"],
+  ["screen", "skipped"],
+  ["weak", "skipped"],
+  ["process", "skipped"],
+  [null, "skipped"],
+] as const)("matches the Rust user-send decision for %s evidence", async (source, kind) => {
+  const key = await agents.start(request);
+  agents.bindSession(1, key);
+  for (const activity of ["idle", "working"] as const) {
+    agents.report(key, { activity, source });
+    expect(agents.gateUserSend(1)).toEqual(
+      kind === "allowed"
+        ? { kind }
+        : {
+            kind,
+            reason: "the agent's status is read from its screen only",
+            confirmation: null,
+            busy: false,
+          },
+    );
+  }
+});
+
+// These are the unavailable states in Rust's an_explicit_send_only_accepts_current_hook_or_osc_status.
+it.each([
+  ["needsInput", "hook", true, "the agent is waiting for your input"],
+  ["idle", "hook", true, "the agent's status may be out of date"],
+  ["starting", null, false, "the agent has not confirmed it is ready"],
+  ["unknown", null, false, "the agent's status is unknown"],
+] as const)(
+  "reports the Rust refusal for %s from %s with stale=%s",
+  async (activity, source, stale, reason) => {
+    const key = await agents.start(request);
+    agents.bindSession(1, key);
+    agents.report(key, { activity, source, stale });
+    expect(agents.gateUserSend(1)).toEqual({
+      kind: "skipped",
+      reason,
+      confirmation: null,
+      busy: false,
+    });
+  },
+);
+
+it("tracks unread results independently for desktop and phone", async () => {
+  const key = await agents.start(request);
+  const row = () => rows.get(agentKeyId(key));
+  expect(row()).toMatchObject({ resultSerial: "0", unseen: false, phoneUnseen: false });
+
+  agents.report(key, { activity: "idle", result: "completed" });
+  expect(row()).toMatchObject({ resultSerial: "1", unseen: true, phoneUnseen: true });
+
+  await agents.seen(key, "phone", "1");
+  agents.report(key, { activity: "idle", result: "completed" });
+  expect(row()).toMatchObject({ resultSerial: "1", unseen: true, phoneUnseen: false });
+
+  agents.report(key, { activity: "working", result: null });
+  expect(row()).toMatchObject({ resultSerial: "1", unseen: false, phoneUnseen: false });
+
+  agents.report(key, { activity: "idle", result: "failed" });
+  await agents.seen(key, "desktop", "1");
+  expect(row()).toMatchObject({ resultSerial: "2", unseen: true, phoneUnseen: true });
+  await agents.seen(key, "desktop", "2");
+  expect(row()).toMatchObject({ resultSerial: "2", unseen: false, phoneUnseen: true });
+
+  agents.report(key, { activity: "idle", result: "cancelled" });
+  expect(row()).toMatchObject({ resultSerial: "3", unseen: false, phoneUnseen: false });
 });
