@@ -1696,6 +1696,8 @@ pub(crate) struct AgentInputGuardView {
     seen: Option<f64>,
 }
 
+type AgentInputGuardSpec = AgentInputGuardView;
+
 impl TryFrom<AgentInputGuardView> for tauminus_app::agents::InputGuard {
     type Error = CommandError;
 
@@ -1780,6 +1782,50 @@ pub(crate) async fn agent_write_input(
             .write_input(session.into(), data, confirmed.as_ref(), guards)
             .await?,
     ))
+}
+
+/// Checks a live agent before a user-requested send.
+#[tauri::command]
+#[specta::specta]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri injects command state")]
+pub(crate) fn agent_gate_user_send(
+    agents: State<'_, AgentsState>,
+    session: SessionHandle,
+) -> Result<AgentInputGateView, CommandError> {
+    Ok(input_verdict(
+        agents.sessions.gate_user_send(session.into()),
+    ))
+}
+
+/// Writes an explicit send only while the target and pane guards still hold.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn agent_write_user_send(
+    agents: State<'_, AgentsState>,
+    session: SessionHandle,
+    data: String,
+    guards: Vec<AgentInputGuardSpec>,
+    confirmed: Option<AgentInputConfirmationView>,
+) -> Result<AgentInputGateView, CommandError> {
+    let confirmed = input_confirmation(confirmed)?;
+    let guards = guards
+        .into_iter()
+        .map(TryInto::try_into)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(input_verdict(match confirmed.as_ref() {
+        Some(ticket) => {
+            agents
+                .sessions
+                .write_confirmed_user_send(session.into(), data, ticket, guards)
+                .await?
+        }
+        None => {
+            agents
+                .sessions
+                .write_user_send(session.into(), data, guards)
+                .await?
+        }
+    }))
 }
 
 /// The pane of `session` left or joined a broadcast, or its sign-in state

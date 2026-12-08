@@ -289,6 +289,139 @@ fn agent_input_gate_refuses_a_vanished_stream_over_ipc() {
 }
 
 #[test]
+fn agent_user_send_commands_use_the_managed_input_gate() {
+    let (app, _dir) = app("agent-user-send");
+    assert_eq!(
+        call(&app, "agent_gate_user_send", json!({"session": 999_999})),
+        Ok(
+            json!({"kind":"skipped", "reason":"the terminal session is no longer open","confirmation":null,"busy":false})
+        )
+    );
+    let error = call(
+        &app,
+        "agent_write_user_send",
+        json!({"session": 999_999, "data": "note", "guards": []}),
+    )
+    .unwrap_err();
+    assert_eq!(error["code"], "not_found");
+}
+
+#[test]
+fn git_diff_notes_commands_save_format_and_remove_project_notes() {
+    let (app, _dir) = app("git-diff-notes");
+    let project = tauminus_domain::ProjectId::parse("project-1").unwrap();
+    let scope = json!({"projectId": project.as_str()});
+    assert_eq!(
+        call(&app, "git_diff_notes_list", scope.clone()),
+        Ok(json!([]))
+    );
+    let note = json!({
+        "id": null, "projectId": project.as_str(), "path": "src/lib.rs", "side": "old",
+        "startLine": 8, "endLine": 9, "quoted": "one\r\ntwo", "body": "Review these lines\n"
+    });
+    let saved = call(&app, "git_diff_notes_save", json!({"note": note})).unwrap();
+    assert!(saved["createdMs"].is_number());
+    assert_eq!(saved["side"], "old");
+    assert_eq!(
+        call(&app, "git_diff_notes_list", scope.clone()),
+        Ok(json!([saved]))
+    );
+    assert_eq!(
+        call(&app, "git_diff_notes_format", scope.clone()),
+        Ok(json!(
+            "src/lib.rs:L8-L9 (old)\n> one\n> two\nReview these lines"
+        ))
+    );
+    assert_eq!(
+        call(
+            &app,
+            "git_diff_notes_delete",
+            json!({"projectId": project.as_str(), "id": saved["id"]})
+        ),
+        Ok(json!(true))
+    );
+    assert_eq!(
+        call(&app, "git_diff_notes_format", scope.clone()),
+        Ok(json!(null))
+    );
+    call(&app, "git_diff_notes_save", json!({"note": note})).unwrap();
+    assert_eq!(call(&app, "git_diff_notes_clear", scope), Ok(json!(1)));
+}
+
+#[test]
+fn git_diff_notes_commands_consume_the_revisions_in_the_prepared_paste() {
+    let (app, _dir) = app("git-diff-notes-prepare-consume");
+    let scope = json!({"projectId": "project-1"});
+    assert_eq!(
+        call(&app, "git_diff_notes_prepare_send", scope.clone()),
+        Ok(json!(null))
+    );
+    let mut note = json!({
+        "id": null, "projectId": "project-1", "path": "src/lib.rs", "side": "new",
+        "startLine": 1, "endLine": 1, "quoted": "", "body": "Review this"
+    });
+    let saved = call(&app, "git_diff_notes_save", json!({"note": note})).unwrap();
+    assert_eq!(saved["revision"], 1);
+    let prepared = call(&app, "git_diff_notes_prepare_send", scope.clone()).unwrap();
+    assert_eq!(
+        prepared,
+        json!({"payload": "src/lib.rs:L1\nReview this", "notes": [{"id": saved["id"], "revision": 1}]})
+    );
+
+    note["id"] = saved["id"].clone();
+    note["body"] = json!("Edited");
+    let edited = call(&app, "git_diff_notes_save", json!({"note": note})).unwrap();
+    assert_eq!(edited["revision"], 2);
+    let consume = |notes| {
+        call(
+            &app,
+            "git_diff_notes_consume",
+            json!({"projectId": "project-1", "notes": notes}),
+        )
+    };
+    assert_eq!(consume(&prepared["notes"]), Ok(json!(0)));
+    let updated = call(&app, "git_diff_notes_prepare_send", scope.clone()).unwrap();
+    assert_eq!(consume(&updated["notes"]), Ok(json!(1)));
+    assert_eq!(
+        call(&app, "git_diff_notes_prepare_send", scope),
+        Ok(json!(null))
+    );
+}
+
+#[test]
+fn git_diff_notes_commands_report_limits_and_reject_invalid_project_ids() {
+    let (app, _dir) = app("git-diff-notes-errors");
+    let mut note = json!({
+        "id": null, "projectId": "project-1", "path": "src/lib.rs", "side": "new",
+        "startLine": 1, "endLine": 1, "quoted": "", "body": "x".repeat(4097)
+    });
+    let error = call(&app, "git_diff_notes_save", json!({"note": note})).unwrap_err();
+    assert_eq!(error["code"], "limit_reached");
+
+    let invalid = "bad/project";
+    note["body"] = json!("Review this");
+    note["projectId"] = json!(invalid);
+    for (command, payload) in [
+        ("git_diff_notes_list", json!({"projectId": invalid})),
+        ("git_diff_notes_save", json!({"note": note})),
+        (
+            "git_diff_notes_delete",
+            json!({"projectId": invalid, "id": "note"}),
+        ),
+        ("git_diff_notes_clear", json!({"projectId": invalid})),
+        ("git_diff_notes_format", json!({"projectId": invalid})),
+        ("git_diff_notes_prepare_send", json!({"projectId": invalid})),
+        (
+            "git_diff_notes_consume",
+            json!({"projectId": invalid, "notes": []}),
+        ),
+    ] {
+        let error = call(&app, command, payload).unwrap_err();
+        assert_eq!(error["code"], "invalid_argument", "{command}: {error}");
+    }
+}
+
+#[test]
 fn agent_input_guards_cross_ipc_and_a_bad_output_count_is_refused() {
     let (app, _dir) = app("agent-input-guards");
     assert_eq!(
@@ -3432,6 +3565,73 @@ fn git_test_project(app: &App<tauri::test::MockRuntime>, root: &std::path::Path)
         .as_str()
         .unwrap()
         .to_owned()
+}
+
+#[test]
+fn agent_upload_ipc_picks_natively_and_keeps_the_source_path_private() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    const PRIVATE_PARENT: &str = "private-picked-source-directory";
+    let selected = Arc::new(std::sync::OnceLock::<std::path::PathBuf>::new());
+    let picked = Arc::new(AtomicUsize::new(0));
+    let picker: crate::inspector::AgentUploadPicker<tauri::test::MockRuntime> = {
+        let selected = Arc::clone(&selected);
+        let picked = Arc::clone(&picked);
+        Box::new(move |_| {
+            picked.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(selected.get().unwrap().clone()))
+        })
+    };
+    let (app, scratch) =
+        app_with_builder("agent-upload-picker", |_| {}, mock_builder().manage(picker));
+    let project = git_test_project(&app, &scratch.0.join("project"));
+    let private = scratch.0.join(PRIVATE_PARENT);
+    std::fs::create_dir(&private).unwrap();
+    let source = private.join("flight plan.txt");
+    std::fs::write(&source, b"selected through native picker").unwrap();
+    selected.set(source.clone()).unwrap();
+    let request = json!({ "projectId": project, "host": null });
+    assert!(!request.to_string().contains(PRIVATE_PARENT));
+    let reply = call(&app, "agent_upload_file", request.clone()).unwrap();
+    assert_eq!(picked.load(Ordering::SeqCst), 1);
+    assert!(!reply.to_string().contains(PRIVATE_PARENT));
+    let id = reply[0].as_u64().unwrap();
+    let path = std::path::Path::new(reply[1].as_str().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let rows = call(&app, "transfers_status", json!({})).unwrap();
+        assert!(!rows.to_string().contains(PRIVATE_PARENT));
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        assert_eq!(row["destination"], reply[1]);
+        assert_eq!(row["source"], "flight_plan.txt");
+        match row["status"]["kind"].as_str().unwrap() {
+            "completed" => break,
+            "queued" | "transferring" => assert!(Instant::now() < deadline, "{row}"),
+            _ => panic!("{row}"),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        std::fs::read(path).unwrap(),
+        b"selected through native picker"
+    );
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    std::fs::remove_file(source).unwrap();
+    let error = call(&app, "agent_upload_file", request).unwrap_err();
+    assert_eq!(picked.load(Ordering::SeqCst), 2);
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("flight plan.txt")
+    );
+    assert!(!error.to_string().contains(PRIVATE_PARENT));
 }
 
 fn init_test_git(root: &std::path::Path) {

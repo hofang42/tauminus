@@ -9,6 +9,7 @@ mod clipboard;
 mod cloud;
 mod commands;
 mod config_import;
+mod diff_notes;
 mod drops;
 mod files;
 mod fill;
@@ -173,6 +174,8 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         agents::agent_resume,
         agents::agent_gate_input,
         agents::agent_write_input,
+        agents::agent_gate_user_send,
+        agents::agent_write_user_send,
         agents::agent_input_changed,
         agents::agent_seen,
         guard::guard_helper_status,
@@ -326,6 +329,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         inspector::inspector_read_range::<tauri::Wry>,
         inspector::inspector_search_range::<tauri::Wry>,
         inspector::inspector_download::<tauri::Wry>,
+        inspector::agent_upload_file::<tauri::Wry>,
         inspector::pager::inspector_prepare_pager::<tauri::Wry>,
         inspector::inspector_git_status,
         inspector::inspector_git_diff,
@@ -343,6 +347,13 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         fs::fs_copy,
         git::git_status,
         git::git_diff,
+        diff_notes::git_diff_notes_list,
+        diff_notes::git_diff_notes_save,
+        diff_notes::git_diff_notes_delete,
+        diff_notes::git_diff_notes_clear,
+        diff_notes::git_diff_notes_format,
+        diff_notes::git_diff_notes_prepare_send,
+        diff_notes::git_diff_notes_consume,
         git::git_stage,
         git::git_unstage,
         git::git_commit,
@@ -1074,6 +1085,7 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
         .map_or(connector, |injected| Arc::clone(&injected));
     let connections = Arc::new(tauminus_app::Connections::new(Arc::clone(&connector)));
     app.manage(Arc::new(tauminus_app::Files::new(Arc::clone(&connections))));
+    app.manage::<inspector::AgentUploadPicker<R>>(Box::new(inspector::pick_upload_file::<R>));
     app.manage(files::UploadState(config_dir.join("transfers")));
     app.manage(files::Home(home.clone()));
     drops::install(app);
