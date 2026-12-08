@@ -1,0 +1,55 @@
+name: Verify editor runtime reporting
+on:
+  push:
+    branches: [verify/224-runtime-chromium-main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: python -B -m unittest discover -s ci -p bench_editor_test.py
+      - run: pnpm -C apps/desktop typecheck
+      - run: pnpm -C apps/desktop exec oxlint --type-aware --deny-warnings src/bench/editor.tsx src/bench/editor.test.tsx
+      - run: pnpm -C apps/desktop exec playwright install --with-deps chromium
+      - run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path("apps/desktop/src/bench/editor.test.tsx")
+          s=p.read_text()
+          s=s.replace('new Promise<void>((resolve) => {\n          const listener', 'new Promise<void>((resolve) => {\n          const listener', 1)
+          # The browser fixture has no native PTY. Feed the full 100 MiB through xterm.
+          at=s.index('      () =>\n        new Promise<void>((resolve) => {')
+          end=s.index('    );\n    expect(result.keys.n)',at)
+          s=s[:at]+'''      async () => {
+            const chunk = ("x".repeat(79) + "\\r\\n").repeat(600);
+            let left = 100 * 1024 * 1024;
+            while (left) {
+              const count = Math.min(chunk.length, left);
+              await new Promise<void>(done=>terminal.write(chunk.slice(0,count),done));
+              left -= count;
+            }
+            await new Promise<void>(done=>{
+              const listener=terminal.onRender(()=>{
+                const b=terminal.buffer.active;
+                if(!b.getLine(b.baseY + b.cursorY)?.translateToString(true).includes("received")) return;
+                listener.dispose();done();
+              });
+              terminal.write("\\r\\nreceived");
+            });
+          },
+          '''+s[end:]
+          s=s.replace('    expect(result.keys.n)', '    console.log("EDITOR_MEASURED",JSON.stringify(result));\n    expect(result.keys.n)')
+          p.write_text(s.replace('}, 45_000);','}, 180_000);'))
+          PY
+          pnpm -C apps/desktop exec vitest run --project browser --maxWorkers=1 src/bench/editor.test.tsx
+
