@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Project vault receiver for 228
+on:
+  push:
+    branches: [verify/228-project-receiver-c1767927]
+permissions:
+  contents: read
+jobs:
+  receiver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: c1767927618a3e1a3556621b9118bae44b431bb0
+          persist-credentials: false
+      - name: Confirm source and install desktop libraries
+        run: |
+          test "$(git rev-parse HEAD)" = c1767927618a3e1a3556621b9118bae44b431bb0
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev
+          mkdir -p apps/desktop/dist
+          rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Read the saved project and the two IPC replies
+        shell: bash
+        run: |
+          set -euo pipefail
+          name=ipc_tests::project_vault::saved_project_and_ipc_replies_exclude_vault_credentials
+          cargo test --locked -p tauminus-desktop --lib "$name" -- --exact --test-threads=1 | tee "$RUNNER_TEMP/receiver.log"
+          test "$(grep -Fxc "test $name ... ok" "$RUNNER_TEMP/receiver.log")" = 1
