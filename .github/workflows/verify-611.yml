@@ -1,0 +1,36 @@
+name: Exclusive SFTP publication verification
+on:
+  push:
+    branches: [test/611-exclusive-publication]
+permissions:
+  contents: read
+jobs:
+  publication:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare isolated runtime
+        run: |
+          mkdir -p "$RUNNER_TEMP/publication"
+          echo "TMPDIR=$RUNNER_TEMP/publication" >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y libudev-dev libssl-dev openssh-server
+      - name: Measure sequential base with identical instrumentation
+        run: |
+          p=crates/tauminus-ssh/src/sftp/transfer.rs
+          git show 50b178066ba997ccc3f9fc43df9a1ec187e1db28:"$p" | sed 's/^async fn publish_new(/pub(super) async fn publish_new(/' > "$p"
+          cargo test --locked -p tauminus-ssh --lib measure_exclusive_copy -- --ignored --nocapture
+          git restore "$p"
+      - name: Test SSH adapter and measure publication
+        run: |
+          cargo test --locked -p tauminus-ssh --lib
+          cargo test --locked -p tauminus-ssh --lib measure_exclusive_copy -- --ignored --nocapture
+      - name: Lint changed crate
+        run: cargo clippy --locked -p tauminus-ssh --all-targets --no-deps -- -D warnings
