@@ -50,7 +50,8 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Platform-independent vault receiver
-        run: cargo test --locked -p tauminus-app --lib vault::tests:: -- --nocapture
+        run: |
+          cargo test --locked -p tauminus-app --lib vault::tests:: -- --nocapture
       - name: Rust dependency policy
         uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda
         with:
