@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: PR 420 desktop verification
+on:
+  push:
+    branches: ["verify/420-default-0de89f78"]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: "0de89f785a6f36d79d09ec03f7085cb7f707c395"
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+        working-directory: apps/desktop
+      - name: Run full desktop suite at PR source
+        id: pr_tests
+        working-directory: apps/desktop
+        run: |
+          git rev-parse HEAD
+          pnpm exec vitest run --maxWorkers=1 --no-file-parallelism --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pr-vitest.json"
+      - name: Check out matching main after a test failure
+        if: ${{ !cancelled() && steps.pr_tests.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: "0df817d7575ac49ae04ed75a262f22b0fa35cf73"
+          persist-credentials: false
+          path: matching-main
+      - name: Install matching main dependencies
+        id: base_deps
+        if: ${{ !cancelled() && steps.pr_tests.outcome == 'failure' }}
+        working-directory: matching-main
+        run: pnpm install --frozen-lockfile
+      - name: Run full desktop suite at matching main
+        if: ${{ !cancelled() && steps.pr_tests.outcome == 'failure' && steps.base_deps.outcome == 'success' }}
+        working-directory: matching-main/apps/desktop
+        run: |
+          git rev-parse HEAD
+          pnpm exec vitest run --maxWorkers=1 --no-file-parallelism --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/base-vitest.json"
+      - name: Keep test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-vitest-results
+          path: ${{ runner.temp }}/*-vitest.json
+          if-no-files-found: warn
