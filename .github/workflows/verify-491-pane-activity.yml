@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Phone pane activity verification
+on:
+  push:
+    branches: [verify/491-pane-activity-7ea23e73]
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7ea23e7365721ff2bc5d4861af6d69ed0d9c833d
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify checked-out commit
+        run: test "$(git rev-parse HEAD)" = 7ea23e7365721ff2bc5d4861af6d69ed0d9c833d
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - name: Install dependencies
+        id: dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium
+        id: chromium
+        run: pnpm -C apps/desktop exec playwright install --with-deps chromium
+      - name: Observe the hidden-pane mismatch on the previous rows
+        run: |
+          git switch --detach 902af176d22edf604c0d3d039d383e03f8dec91e
+          test "$(git rev-parse HEAD)" = 902af176d22edf604c0d3d039d383e03f8dec91e
+          pnpm -C apps/desktop exec vite build --mode e2e > "$RUNNER_TEMP/red-build.log"
+          if pnpm -C apps/desktop exec playwright test --workers=1 --timeout=60000 e2e/phone-terminal.spec.ts --grep "identifies and focuses the hidden pane" > "$RUNNER_TEMP/red.log" 2>&1; then
+            cat "$RUNNER_TEMP/red.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/red.log"
+          grep -Fq 'Asks for input' "$RUNNER_TEMP/red.log"
+          grep -Fq 'expect(waiting).toBeVisible' "$RUNNER_TEMP/red.log"
+          git switch --detach 7ea23e7365721ff2bc5d4861af6d69ed0d9c833d
+          test "$(git rev-parse HEAD)" = 7ea23e7365721ff2bc5d4861af6d69ed0d9c833d
+      - name: Typecheck
+        run: pnpm -C apps/desktop typecheck
+      - name: Typed lint and format
+        run: |
+          pnpm -C apps/desktop exec oxlint --type-aware --deny-warnings src/features/mobile/PhoneTerminal.tsx e2e/phone-terminal.spec.ts
+          pnpm -C apps/desktop exec oxfmt --check src/features/mobile/PhoneTerminal.tsx e2e/phone-terminal.spec.ts
+      - name: Build E2E frontend
+        run: pnpm -C apps/desktop exec vite build --mode e2e
+      - name: Repeat the three-pane receiver journey
+        run: pnpm -C apps/desktop exec playwright test --workers=1 --timeout=60000 --repeat-each=3 e2e/phone-terminal.spec.ts --grep "identifies and focuses the hidden pane"
+      - name: Phone frame, header and terminal journeys
+        run: pnpm -C apps/desktop exec playwright test --workers=1 --timeout=90000 e2e/phone-frame.spec.ts e2e/phone-header.spec.ts e2e/phone-terminal.spec.ts
+      - name: Shared pane and phone components
+        run: pnpm -C apps/desktop exec vitest run --maxWorkers=1 src/features/workspace/PaneTree.test.tsx src/features/hosts/HostsPanel.test.tsx src/features/mobile/PhoneHeader.test.tsx
