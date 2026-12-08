@@ -17,14 +17,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: 79a82ffec738555b259c2bd58dc534f5cda5c939
+          ref: 3ce5a61bd2a593ba19e4c53579fbd36a4c15eb29
       - name: Verify candidate and formatting
         run: |
-          test "$(git rev-parse HEAD)" = "79a82ffec738555b259c2bd58dc534f5cda5c939"
+          test "$(git rev-parse HEAD)" = "3ce5a61bd2a593ba19e4c53579fbd36a4c15eb29"
           cargo fmt -p tauminus-domain -- --check
       - name: Check the production domain library with CI lint flags
         run: cargo clippy -p tauminus-domain --lib --locked -- -D warnings
       - name: Run domain tests
+        if: ${{ !cancelled() }}
         run: cargo test -p tauminus-domain --locked
       - name: Check all domain targets with CI lint flags
+        if: ${{ !cancelled() }}
         run: cargo clippy -p tauminus-domain --all-targets --locked -- -D warnings
