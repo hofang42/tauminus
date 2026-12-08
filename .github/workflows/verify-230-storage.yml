@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Demo storage verification
+on:
+  push:
+    branches: [verify/230-storage-2d74ad10]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 2d74ad102c4b1f073856ba841c5f7de0c464e653
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 2d74ad102c4b1f073856ba841c5f7de0c464e653
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm e2e demo-epic.spec.ts --workers=1
+      - name: Exercise every changed E2E consumer
+        if: success() || failure()
+        run: pnpm e2e demo-m2.spec.ts demo-m4.spec.ts demo-m5.spec.ts demo-m9.spec.ts start.spec.ts updates.spec.ts --workers=1
+      - name: Check the fake adapters and UI readers
+        if: success() || failure()
+        run: pnpm test --maxWorkers=1 src/ipc/fake-layout.test.ts src/ipc/fake-settings.test.ts src/app/shell.sidebar.test.tsx src/app/shell.this-computer.test.tsx src/app/shell.workspaces.test.tsx src/features/hosts/HostsPanel.test.tsx src/features/hosts/ProjectDialog.test.tsx src/features/workspace/PaneTree.test.tsx
+      - if: success() || failure()
+        run: pnpm format:check
+      - if: success() || failure()
+        run: pnpm typecheck
+      - if: success() || failure()
+        run: pnpm lint
