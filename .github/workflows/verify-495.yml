@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Saved host input readiness
+on:
+  push:
+    branches: [verify/495-saved-host-4c2632d3]
+permissions:
+  contents: read
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 4c2632d30c9837cbe6b31e56846e5ce9d3ab3bbb
+          persist-credentials: false
+      - name: Confirm source
+        run: test "$(git rev-parse HEAD)" = 4c2632d30c9837cbe6b31e56846e5ce9d3ab3bbb
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - name: TypeScript
+        run: pnpm -C apps/desktop typecheck
+      - name: Formatting and type-aware lint
+        if: ${{ !cancelled() }}
+        run: |
+          cd apps/desktop
+          pnpm exec oxfmt --check src/features/terminal/TerminalView.tsx src/features/terminal/controller.test.tsx
+          pnpm exec oxlint --type-aware --deny-warnings src/features/terminal/TerminalView.tsx src/features/terminal/controller.test.tsx
+      - name: Install Chromium
+        id: chromium
+        if: ${{ !cancelled() }}
+        run: pnpm -C apps/desktop exec playwright install --with-deps chromium
+      - name: Build the desktop E2E frontend
+        id: build
+        if: ${{ !cancelled() }}
+        run: pnpm -C apps/desktop exec vite build --mode e2e
+      - name: Exercise desktop and phone first open and peer delivery
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        run: pnpm -C apps/desktop exec vitest run --project browser --maxWorkers=1 src/features/terminal/controller.test.tsx src/features/terminal/broadcast.test.tsx src/features/hosts/HostsPanel.test.tsx src/features/hosts/ProjectDialog.test.tsx
