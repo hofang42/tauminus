@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-598-e188d5d8f6a2a4f1c3dfb8311fa745fafe39cb1d
+  group: verify-598-891fc148d1d86d772c93288d02783547d02cd975
   cancel-in-progress: false
 jobs:
   linux:
@@ -20,11 +20,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: e188d5d8f6a2a4f1c3dfb8311fa745fafe39cb1d
+          ref: 891fc148d1d86d772c93288d02783547d02cd975
           persist-credentials: false
       - name: Verify immutable source
         run: |
-          test "$(git rev-parse HEAD)" = "e188d5d8f6a2a4f1c3dfb8311fa745fafe39cb1d"
+          test "$(git rev-parse HEAD)" = "891fc148d1d86d772c93288d02783547d02cd975"
           test -z "$(git status --porcelain)"
           git show -s --format='%H %P %s'
           df -h .
@@ -183,5 +183,72 @@ jobs:
           DESKTOP_CLIPPY: ${{ steps.desktop_clippy.outcome }}
           CI: ${{ steps.ci.outcome }}
         run: |
-          echo "Source e188d5d8f6a2a4f1c3dfb8311fa745fafe39cb1d, deps=$DEPS, web_setup=$WEB, focused=$FOCUSED, desktop=$DESKTOP, scoped_clippy=$SCOPED, desktop_clippy=$DESKTOP_CLIPPY, cargo_xtask_ci=$CI"
+          echo "Source 891fc148d1d86d772c93288d02783547d02cd975, deps=$DEPS, web_setup=$WEB, focused=$FOCUSED, desktop=$DESKTOP, scoped_clippy=$SCOPED, desktop_clippy=$DESKTOP_CLIPPY, cargo_xtask_ci=$CI"
           test "$DEPS" = success && test "$WEB" = success && test "$FOCUSED" = success && test "$DESKTOP" = success && test "$SCOPED" = success && test "$DESKTOP_CLIPPY" = success && test "$CI" = success
+
+  web:
+    name: Combined web checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 891fc148d1d86d772c93288d02783547d02cd975
+          persist-credentials: false
+      - name: Check immutable web source
+        run: test "$(git rev-parse HEAD)" = "891fc148d1d86d772c93288d02783547d02cd975" && test -z "$(git status --porcelain)"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install web dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --dir apps/desktop exec playwright install --with-deps chromium
+          mkdir -p "$RUNNER_TEMP/web-results"
+      - name: All 32 Chromium broadcast cases
+        id: broadcast
+        continue-on-error: true
+        working-directory: apps/desktop
+        run: |
+          report="$RUNNER_TEMP/web-results/broadcast.json"
+          pnpm exec vitest run --maxWorkers=1 --reporter=json --outputFile="$report" src/features/terminal/broadcast-auth.test.tsx
+          jq -e '.numPassedTests == 32 and .numTotalTests == 32' "$report"
+      - name: Eight other previous failures
+        id: previous
+        continue-on-error: true
+        working-directory: apps/desktop
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, re, subprocess
+          rows = [["src/features/hosts/search.test.ts","stays fast when every field is at its longest"],["src/design/Controls.test.tsx","pauses while the pointer is over a toast and resumes after"],["src/features/agents/HeldCallDialog.test.tsx","opens the exact held call by touch from 1 need input on the phone"],["src/features/hosts/HostsPanel.test.tsx","keeps a covered pane's activity unseen until Terminal is visible again"],["src/features/hosts/ProjectDialog.test.tsx","names the project that uses the opened folder on its This folder row"],["src/features/inspector/GitDiffTab.test.tsx","copies a virtualized split patch from a metadata backward selection"],["src/features/terminal/controller.test.tsx","acknowledges output once xterm.js has parsed it"],["src/features/terminal/controller.test.tsx","with scrollback full, offers a repeated prompt and warns of no echo after an answer"]]
+          report = pathlib.Path(os.environ["RUNNER_TEMP"]) / "web-results/previous.json"
+          pattern = "|".join(re.escape(title) for _,title in rows)
+          files = list(dict.fromkeys(path for path,_ in rows))
+          result = subprocess.run(["pnpm","exec","vitest","run","--maxWorkers=1","--reporter=json","--outputFile="+str(report),"-t",pattern,*files])
+          suites = json.loads(report.read_bytes())["testResults"]
+          for path,title in rows:
+              statuses = [a["status"] for suite in suites if suite["name"].endswith(path) for a in suite["assertionResults"] if a["title"] == title]
+              print(path,title,statuses,flush=True)
+              assert statuses == ["passed"], (path,title,statuses)
+          result.check_returncode()
+          PY
+      - name: Complete web gate
+        id: full
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo xtask web 2>&1 | tee "$RUNNER_TEMP/web-results/full-web.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: web-results-${{ github.run_id }}
+          path: ${{ runner.temp }}/web-results/
+          if-no-files-found: error
+      - name: Web gate outcomes
+        if: always()
+        run: |
+          echo "broadcast=${{ steps.broadcast.outcome }} previous=${{ steps.previous.outcome }} full=${{ steps.full.outcome }}"
+          test "${{ steps.broadcast.outcome }}" = success && test "${{ steps.previous.outcome }}" = success && test "${{ steps.full.outcome }}" = success
