@@ -1,13 +1,13 @@
-name: Measure editor production graph
+name: Attribute the editor and language cold bytes
 on:
   push:
-    branches: [verify/224-editor-graph-baseline]
+    branches: [verify/224-editor-feature-attribution]
 permissions:
   contents: read
 jobs:
   measure:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -17,15 +17,8 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile
-      - name: Inspect the shipped graph
+      - name: Attribute search and completion bytes without changing parsers
         run: |
           python ci/editor224_probe.py baseline
+          python ci/editor224_weights.py
           pnpm -C apps/desktop exec vitest run --project build --maxWorkers=1 src/features/editor/bundle.test.ts
-      - name: Compare minifiers without changing language behavior
-        run: |
-          pnpm -C apps/desktop add -D --ignore-scripts terser@5 esbuild@0.27
-          for minifier in terser esbuild; do
-            echo "MEASURE $minifier"
-            python ci/editor224_probe.py "$minifier"
-            pnpm -C apps/desktop exec vitest run --project build --maxWorkers=1 src/features/editor/bundle.test.ts
-          done
