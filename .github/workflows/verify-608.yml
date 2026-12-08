@@ -40,6 +40,7 @@ jobs:
           run_one tauminus-app files::tests::a_stop_after_download_publication_keeps_the_completed_row_and_warning
           run_one tauminus-ssh sftp::transfer::tests::published_download_attempts_both_record_removals_and_preserves_earlier_warnings
       - name: Check local replacement regressions
-        run: cargo test --locked -p tauminus-pty --lib local_fs::replacement::
+        run: |
+          cargo test --locked -p tauminus-pty --lib local_fs::replacement::
       - name: Lint the affected crates
         run: cargo clippy --locked -p tauminus-pty -p tauminus-ssh -p tauminus-app --lib --tests --no-deps -- -D warnings
