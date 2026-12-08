@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Verify Ubuntu editor budgets after frame coverage
+on:
+  push:
+    branches: [verify/224-linux-editor-5ff46a87]
+permissions:
+  contents: read
+jobs:
+  editor:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 5ff46a87698ebeba893cc27b2d323f3f4ccb4cb7
+          persist-credentials: false
+      - name: Install native libraries and virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev xvfb xdotool dbus openssh-server
+          sudo install -d -m 0755 /run/sshd
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Test native editor gates
+        run: python -B -m unittest discover -s ci -p bench_editor_test.py
+      - name: Build production benchmark frontend
+        working-directory: apps/desktop
+        env:
+          VITE_TAUMINUS_BENCH: "1"
+          VITE_TAUMINUS_RENDERER: auto
+        run: pnpm install --frozen-lockfile && pnpm exec vite build
+      - name: Build native release with canonical flags
+        run: |
+          cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol,bench-session-load,bench-terminal-trace
+          cargo build --release --locked -p xtask
+      - name: Run official native workload on Xvfb
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: |
+          mkdir -p bench-out
+          git rev-parse HEAD > bench-out/source-sha.txt
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- bash ci/bench.sh target/release/tauminus-desktop target/release bench-out
+      - name: Check native editor rows
+        if: ${{ !cancelled() }}
+        run: python -B ci/bench_editor.py bench-out
+      - name: Retain native measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: editor-ubuntu-22.04-auto-5ff46a87
+          path: bench-out
+          if-no-files-found: warn
