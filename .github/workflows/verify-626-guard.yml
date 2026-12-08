@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Guard Clippy and receiver checks
+on:
+  push:
+    branches: [verify/626-guard-receipts]
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 22a377bcefd2bf671e392d122970ccf9754704cd
+      - name: Verify source and formatting
+        run: |
+          test "$(git rev-parse HEAD)" = 22a377bcefd2bf671e392d122970ccf9754704cd
+          cargo fmt --check -p tauminus-guard
+      - name: Strict production guard Clippy
+        run: cargo clippy --locked -p tauminus-guard --lib --bins -- -D warnings
+      - name: Exercise registration and receipt handling
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libudev-dev libssl-dev pkg-config
+          for name in hello_comes_first_and_starts_the_lock a_probe_answers_for_a_registered_agent unregister_ends_the_agents_calls an_allow_receipt_survives_restart_and_trim_until_acknowledged; do
+            cargo test --locked -p tauminus-guard --lib "$name" >"/tmp/$name.log" 2>&1 || { tail -50 "/tmp/$name.log"; exit 1; }
+            grep -F '1 passed;' "/tmp/$name.log"
+          done
