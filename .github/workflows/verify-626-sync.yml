@@ -15,11 +15,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 039ed336a2f316d5679a2eb6f1efe614941234af
+          ref: ad7ae5cbc6f650f43be6e31ce3dffc8ce63afff6
           persist-credentials: false
       - name: Check tested source and formatting
         run: |
-          test "$(git rev-parse HEAD)" = 039ed336a2f316d5679a2eb6f1efe614941234af
+          test "$(git rev-parse HEAD)" = ad7ae5cbc6f650f43be6e31ce3dffc8ce63afff6
           cargo fmt -p tauminus-app --check
       - name: Exercise sync retries, scheduler and both note stores
         shell: bash
