@@ -1,0 +1,116 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Compare native macOS Intel split diff across PR 648
+on:
+  push:
+    branches: [verify/224-macos-split-pair-648]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: macos-26-intel
+    timeout-minutes: 235
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: KKloudTarus/tauminus
+          ref: 142b50ee69a1e6c54bb06f12f4aab562ecf4edc8
+          path: before
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: KKloudTarus/tauminus
+          ref: 6256410523533671da8e3a0b0923660989ae3f61
+          path: after
+          persist-credentials: false
+      - name: Record native environment and official workload
+        run: |
+          set -euo pipefail
+          mkdir -p results bins
+          sysctl -n kern.bootsessionuuid > results/boot-id.txt
+          uname -a > results/kernel.txt
+          sysctl -n machdep.cpu.brand_string > results/cpu.txt
+          sw_vers > results/packages.txt
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /System/Library/Frameworks/WebKit.framework/Resources/Info.plist >> results/packages.txt || /usr/bin/what /System/Library/Frameworks/WebKit.framework/Versions/A/WebKit | head -5 >> results/packages.txt || true
+          for name in before after; do
+            git -C "$name" rev-parse HEAD > "results/$name.sha"
+            (cd "$name" && shasum -a 256 apps/desktop/src/bench/editor.tsx apps/desktop/src/bench/run.ts apps/desktop/src/bench/stats.ts ci/bench.sh ci/bench_editor.py) > "results/workload-$name.sha256"
+          done
+          cmp results/workload-before.sha256 results/workload-after.sha256
+          (cd before && rustup show active-toolchain || rustup toolchain install)
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          package_json_file: after/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build and preserve both release executables
+        env:
+          VITE_TAUMINUS_BENCH: "1"
+          VITE_TAUMINUS_RENDERER: auto
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/editor-target"
+          for name in before after; do
+            (
+              cd "$name"
+              python3 -B -m unittest discover -s ci -p bench_editor_test.py
+              cd apps/desktop && pnpm install --frozen-lockfile && pnpm exec vite build
+            )
+            mkdir -p "bins/$name"
+            (
+              cd "$name"
+              cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol,bench-session-load,bench-terminal-trace
+              cargo build --release --locked -p xtask
+            )
+            cp "$CARGO_TARGET_DIR/release/tauminus-desktop" "$CARGO_TARGET_DIR/release/xtask" "bins/$name/"
+            test -z "$(git -C "$name" status --porcelain --untracked-files=no)"
+            (cd "$name/apps/desktop/dist" && find . -type f -exec shasum -a 256 {} + | LC_ALL=C sort -k2) > "results/frontend-$name.sha256"
+            shasum -a 256 "bins/$name/tauminus-desktop" "bins/$name/xtask" > "results/binaries-$name.sha256"
+            if [ "$name" = before ]; then
+              (cd before && cargo clean --release -p tauminus-desktop)
+            fi
+          done
+          if cmp -s results/frontend-before.sha256 results/frontend-after.sha256 || cmp -s bins/before/tauminus-desktop bins/after/tauminus-desktop; then exit 1; fi
+      - name: Run four complete native workloads in ABBA order
+        env:
+          TAUMINUS_LOG: "debug,russh=info"
+        run: |
+          set -euo pipefail
+          for trial in 1-before 2-after 3-after 4-before; do
+            name="${trial#*-}"
+            out="$GITHUB_WORKSPACE/results/$trial"
+            executable="$GITHUB_WORKSPACE/bins/$name"
+            mkdir -p "$out"
+            cp "results/$name.sha" "$out/source-sha.txt"
+            sysctl -n kern.bootsessionuuid > "$out/boot-id.txt"
+            cmp "$out/boot-id.txt" results/boot-id.txt
+            date -u +%Y-%m-%dT%H:%M:%SZ > "$out/start.txt"
+            set +e
+            (cd "$name" && bash ci/bench.sh "$executable/tauminus-desktop" "$executable" "$out")
+            native_status=$?
+            python3 -B "$name/ci/bench_editor.py" "$out"
+            gate_status=$?
+            set -e
+            printf '%s\n' "$native_status" > "$out/native-status.txt"
+            printf '%s\n' "$gate_status" > "$out/editor-status.txt"
+            date -u +%Y-%m-%dT%H:%M:%SZ > "$out/end.txt"
+          done
+      - name: Upload all trials and provenance
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-editor-648-macos-intel-abba
+          path: results
+          if-no-files-found: error
+      - name: Enforce official editor gates for all trials
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          fail=0
+          for trial in 1-before 2-after 3-after 4-before; do
+            test -s "results/$trial/report.json"
+            test "$(cat "results/$trial/editor-status.txt")" = 0 || fail=1
+          done
+          exit "$fail"
