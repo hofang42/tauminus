@@ -5210,6 +5210,22 @@ mod runtime {
         });
     }
 
+    fn stop_session(key: &Value) -> SessionKey {
+        SessionKey::try_from(serde_json::from_value::<AgentKeyView>(key.clone()).unwrap()).unwrap()
+    }
+
+    fn hold_permissions(app: &tauri::App<tauri::test::MockRuntime>, keys: &[&Value]) {
+        let sessions = &tauri::Manager::state::<AgentsState>(app).sessions;
+        sessions.set_guard_permissions(
+            keys.iter()
+                .map(|key| {
+                    let key = stop_session(key);
+                    (key.host.clone(), sessions.row(&key).unwrap().agent.unwrap())
+                })
+                .collect(),
+        );
+    }
+
     #[test]
     fn a_cancel_by_key_sends_the_agents_cancel_key_to_that_session_s_pane_only() {
         let (app, _scratch, tmux, events) = app("agent-cancel");
@@ -5218,6 +5234,7 @@ mod runtime {
         let unknown =
             json!({ "hostId": "web", "instance": "tmux:4242:1700000000", "runtimeId": "$42" });
 
+        hold_permissions(&app, &[&claude, &codex]);
         call(&app, "agent_cancel", json!({ "key": claude })).unwrap();
         call(&app, "agent_cancel", json!({ "key": codex })).unwrap();
         let gone = call(&app, "agent_cancel", json!({ "key": unknown })).unwrap_err();
@@ -5261,6 +5278,7 @@ mod runtime {
         let started = call(&app, "agent_start", start_request("claude-code", "web-app")).unwrap();
         let launch = tmux.starts.lock().unwrap()[0].1.agent.clone();
         *tmux.tagged.lock().unwrap() = Some(launch_pane(33));
+        hold_permissions(&app, &[&started]);
 
         call(&app, "agent_cancel", json!({ "key": started })).unwrap();
         {
@@ -5295,29 +5313,22 @@ mod runtime {
         let mut request = start_request("custom", "web-app");
         request["request"]["executable"] = json!("/opt/agent/run");
         let custom = call(&app, "agent_start", request).unwrap();
-        let session = |key: &Value| {
-            SessionKey::try_from(serde_json::from_value::<AgentKeyView>(key.clone()).unwrap())
-                .unwrap()
-        };
-        let sessions = &tauri::Manager::state::<AgentsState>(&app).sessions;
-        let session_keys = [session(&claude), session(&custom)];
-        sessions.set_guard_permissions(
-            session_keys
-                .iter()
-                .map(|key| (key.host.clone(), sessions.row(key).unwrap().agent.unwrap()))
-                .collect(),
-        );
-        let refused = pending_notice(&app, session(&custom));
+        hold_permissions(&app, &[&claude, &custom]);
+        let refused = pending_notice(&app, stop_session(&custom));
         assert_eq!(
             call(&app, "agent_cancel", json!({ "key": custom })).unwrap_err()["code"],
             "unsupported"
         );
         assert!(tmux.keys.lock().unwrap().is_empty());
-        let accepted = pending_notice(&app, session(&claude));
+        let accepted = pending_notice(&app, stop_session(&claude));
         call(&app, "agent_cancel", json!({ "key": claude })).unwrap();
         assert_eq!(
             tmux.keys.lock().unwrap().as_slice(),
-            [(session(&claude), Some(launch_pane(10)), CancelKey::Escape)]
+            [(
+                stop_session(&claude),
+                Some(launch_pane(10)),
+                CancelKey::Escape
+            )]
         );
         assert_eq!(accepted(), None);
         assert_eq!(refused(), Some(Notice::NeedsInput));
@@ -5365,6 +5376,7 @@ mod runtime {
         let mut request = start_request("custom", "web-app");
         request["request"]["executable"] = json!("/opt/agent/run");
         let custom = call(&app, "agent_start", request).unwrap();
+        hold_permissions(&app, &[&custom]);
         let error = call(&app, "agent_cancel", json!({ "key": custom })).unwrap_err();
         assert_eq!(error["code"], "unsupported");
         assert!(
