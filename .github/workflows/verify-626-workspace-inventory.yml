@@ -1,0 +1,60 @@
+name: Inventory Linux workspace diagnostics
+on:
+  push:
+    branches: [verify/626-workspace-inventory-dcfda78b]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: dcfda78b4eca1b444a0528d92574a5086d74f9ec
+          persist-credentials: false
+      - name: Confirm source and install native build libraries
+        run: |
+          test "$(git rev-parse HEAD)" = dcfda78b4eca1b444a0528d92574a5086d74f9ec
+          sudo apt-get update -qq
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev
+          mkdir -p apps/desktop/dist
+      - name: Collect all-target diagnostics under repository lint levels
+        shell: bash
+        run: |
+          set +e
+          cargo clippy --workspace --all-targets --keep-going --locked --message-format=json > "$RUNNER_TEMP/clippy.jsonl"
+          result=$?
+          set -e
+          echo "$result" > "$RUNNER_TEMP/clippy-exit"
+          mkdir -p /tmp/626-diagnostics
+          python - <<'PY'
+          import collections, json, os, pathlib
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])
+          diagnostics={}
+          for line in (root/"clippy.jsonl").read_text().splitlines():
+              item=json.loads(line)
+              if item.get("reason") != "compiler-message": continue
+              msg=item["message"]
+              for span in msg["spans"]:
+                  name=span["file_name"]
+                  if not span["is_primary"] or not name.startswith(("crates/","apps/","xtask/")): continue
+                  key=(name,span["line_start"],span["column_start"],(msg.get("code") or {}).get("code"),msg["message"])
+                  diagnostics[key]={"path":name,"line":span["line_start"],"column":span["column_start"],"level":msg["level"],"rule":key[3],"message":msg["message"]}
+          rows=list(diagnostics.values())
+          report={"source":"dcfda78b4eca1b444a0528d92574a5086d74f9ec","cargo_exit":int((root/"clippy-exit").read_text()),"diagnostics":rows}
+          pathlib.Path("/tmp/626-diagnostics/inventory.json").write_text(json.dumps(report,indent=2))
+          print("Source",report["source"],"exit",report["cargo_exit"],"distinct diagnostics",len(rows))
+          for crate,count in collections.Counter("/".join(x["path"].split("/")[:2]) for x in rows).most_common():print(crate,count)
+          PY
+          exit "$result"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: workspace-lints-dcfda78b
+          path: /tmp/626-diagnostics/
+          if-no-files-found: error
