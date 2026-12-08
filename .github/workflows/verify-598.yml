@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-598-197cd31312a0176c52842500cdab719565ae3ad4
+  group: verify-598-6262a86c7e1736d0d2ed25727f0305f0fc2dce1f
   cancel-in-progress: false
 jobs:
   linux:
@@ -20,11 +20,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 197cd31312a0176c52842500cdab719565ae3ad4
+          ref: 6262a86c7e1736d0d2ed25727f0305f0fc2dce1f
           persist-credentials: false
       - name: Verify immutable source
         run: |
-          test "$(git rev-parse HEAD)" = "197cd31312a0176c52842500cdab719565ae3ad4"
+          test "$(git rev-parse HEAD)" = "6262a86c7e1736d0d2ed25727f0305f0fc2dce1f"
           test -z "$(git status --porcelain)"
           git show -s --format='%H %P %s'
           df -h .
@@ -65,6 +65,9 @@ jobs:
           run_one tauminus-pty cleanup_does_not_identify_an_occupied_recovery_path_as_the_original --lib
           run_one tauminus-pty a_destination_directory_sync_error_retains_the_original_and_unconfirmed_record --lib
           run_one tauminus-app a_stop_after_download_publication_keeps_the_completed_row_and_warning --lib
+          run_one tauminus-app reconnect_after_a_changed_source_retries_only_cleanup_until_the_user_retries --lib
+          run_one tauminus-app a_stalled_conflict_fingerprint_frees_the_worker_and_closes_when_skipped --lib
+          run_one tauminus-app a_refused_login_on_the_source_fails_the_copy_and_a_retry_asks_again --lib
           run_one tauminus-app a_successfully_published_download_preserves_a_reused_private_stage_path --lib
           run_one tauminus-app project_download_classifies_the_copied_prefix_across_short_reads --lib
           run_one tauminus-app project_downloads_use_the_transfer_queue_and_confined_handle --lib
@@ -75,6 +78,8 @@ jobs:
           run_one tauminus-ssh published_download_attempts_both_record_removals_and_preserves_earlier_warnings --lib
           run_one tauminus-app smart_answer_rechecks_the_question_at_the_receiving_writer_and_spends_it_once --lib
           run_one tauminus-app sync_preferences_read_legacy_keys_and_preserve_each_choice_on_save --lib
+          run_one tauminus-sync two_devices_sync_through_a_bare_repository_that_holds_only_ciphertext --lib
+          run_one tauminus-runtime only_marked_sessions_offer_their_creation_witness_for_agent_discovery --lib
           test -x /usr/sbin/sshd
           run_one tauminus-ssh a_disconnected_agent_upload_needs_a_new_selection_on_the_new_connection --test sftp
       - name: Compile the desktop client with its benchmark bridge
@@ -120,5 +125,5 @@ jobs:
           DESKTOP_CLIPPY: ${{ steps.desktop_clippy.outcome }}
           CI: ${{ steps.ci.outcome }}
         run: |
-          echo "Source 197cd31312a0176c52842500cdab719565ae3ad4, deps=$DEPS, web_setup=$WEB, focused=$FOCUSED, desktop=$DESKTOP, desktop_clippy=$DESKTOP_CLIPPY, cargo_xtask_ci=$CI"
+          echo "Source 6262a86c7e1736d0d2ed25727f0305f0fc2dce1f, deps=$DEPS, web_setup=$WEB, focused=$FOCUSED, desktop=$DESKTOP, desktop_clippy=$DESKTOP_CLIPPY, cargo_xtask_ci=$CI"
           test "$DEPS" = success && test "$WEB" = success && test "$FOCUSED" = success && test "$DESKTOP" = success && test "$DESKTOP_CLIPPY" = success && test "$CI" = success
