@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Domain Clippy prerequisite
+on:
+  push:
+    branches: [verify/626-domain-clippy]
+permissions:
+  contents: read
+jobs:
+  domain:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 79a82ffec738555b259c2bd58dc534f5cda5c939
+      - name: Verify candidate and formatting
+        run: |
+          test "$(git rev-parse HEAD)" = "79a82ffec738555b259c2bd58dc534f5cda5c939"
+          cargo fmt -p tauminus-domain -- --check
+      - name: Check domain with CI lint flags
+        run: cargo clippy -p tauminus-domain --all-targets --locked -- -D warnings
+      - name: Run domain tests
+        run: cargo test -p tauminus-domain --locked
