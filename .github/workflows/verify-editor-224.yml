@@ -1,7 +1,7 @@
-name: Check editor search on first use
+name: Check first nested HTML parser requests
 on:
   push:
-    branches: [verify/224-search-intent]
+    branches: [verify/224-nested-requests]
 permissions:
   contents: read
 jobs:
@@ -17,6 +17,7 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile
+      - run: python ci/editor224_nesting_probe.py
       - run: pnpm -C apps/desktop exec playwright install --with-deps chromium
       - run: pnpm -C apps/desktop exec vitest run --project browser --maxWorkers=1 src/features/editor/search.test.tsx
       - name: Measure editor, grammar and automatic preview
