@@ -45,8 +45,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     env:
-      CARGO_PROFILE_TEST_DEBUG: 0
-      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -60,4 +60,5 @@ jobs:
           sudo install -d -m 0755 /run/sshd
           test -x /usr/sbin/sshd
       - name: Check the M7 save, conflict, guard and commit receipts
-        run: cargo test --locked -p tauminus-ssh --test openssh demo_m7:: -- --nocapture
+        run: |
+          cargo test --locked -p tauminus-ssh --test openssh demo_m7:: -- --nocapture
