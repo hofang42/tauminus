@@ -18,12 +18,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 6b47152a1d5251c19f471c8c6671c831b27e3801
+          ref: 84f2a6be993990342dba7a67fc914795276def4f
           fetch-depth: 0
           persist-credentials: false
       - name: Check candidate
         run: |
-          test "$(git rev-parse HEAD)" = "6b47152a1d5251c19f471c8c6671c831b27e3801"
+          test "$(git rev-parse HEAD)" = "84f2a6be993990342dba7a67fc914795276def4f"
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/width-target" >> "$GITHUB_ENV"
           cargo fmt -p tauminus-agents -- --check
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
@@ -38,6 +38,7 @@ jobs:
           for f in crates/tauminus-agents/src/screen/tests.rs crates/tauminus-agents/tests/fixtures.rs; do
             cp "$f" "$RUNNER_TEMP/baseline/$f"
           done
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/width-baseline-target"
           cd "$RUNNER_TEMP/baseline"
           for name in five_columns_follow_the_desktop_unicode_11_cells a_five_column_prompt_matches_its_single_row_rule; do
             if cargo test --locked -p tauminus-agents --lib --test fixtures "$name" > "$RUNNER_TEMP/$name.log" 2>&1; then
@@ -51,7 +52,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           cargo test --locked -p tauminus-agents --lib --test fixtures
-          pnpm --filter @tauminus/desktop exec vitest run src/features/terminal/screen-compare.test.ts
+      - name: Check the desktop xterm receiver
+        if: ${{ !cancelled() }}
+        run: pnpm --filter @tauminus/desktop exec vitest run src/features/terminal/screen-compare.test.ts
       - name: Compare every scalar against the installed xterm provider
         if: ${{ !cancelled() }}
         run: |
