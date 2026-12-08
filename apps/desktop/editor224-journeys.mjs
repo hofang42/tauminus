@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { chromium } from "playwright";
 
@@ -20,6 +20,24 @@ const browser = await chromium.launch();
 function bytes(files) { return [...new Set(files)].reduce((n,f)=>n+graph.sizes[f],0); }
 const variants = { plain: "", html: "<section>Some text</section>", script: "<script>const total = 42;</script>", style: "<style>.sample { color: red; }</style>", both: "<script>const total = 42;</script>\n\n<style>.sample { color: red; }</style>", edit: "" };
 try {
+  const probe = await browser.newPage();
+  await probe.goto("http://127.0.0.1:"+server.address().port);
+  const fixtures = JSON.parse(await readFile("ci/editor224_preview_cases.json","utf8"));
+  const observed = await probe.evaluate(async ({fixtures, graph}) => {
+    const {renderMarkdown} = await import("/"+graph.preview);
+    const article = document.querySelector("article");
+    return Object.fromEntries(Object.entries(fixtures).map(([key,source])=>{
+      renderMarkdown(article,source);
+      return [key,article.innerHTML];
+    }));
+  }, {fixtures,graph});
+  const reference = "/tmp/tauminus-224-preview-reference.json";
+  if(process.env.REFERENCE_PREVIEW === "1") await writeFile(reference,JSON.stringify(observed));
+  else {
+    const initial=JSON.parse(await readFile(reference,"utf8"));
+    for(const [key,html] of Object.entries(observed)) if(html !== initial[key]) console.log("PREVIEW DIFFERENCE",key,JSON.stringify({old:initial[key],new:html}));
+  }
+  await probe.close();
   for (const [label, markup] of Object.entries(variants)) {
     const page = await browser.newPage();
     const files = new Set();

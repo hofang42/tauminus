@@ -24,7 +24,7 @@ jobs:
           pnpm -C apps/desktop exec vitest run --project build --maxWorkers=1 src/features/editor/bundle.test.ts
       - name: Baseline browser requests
         if: always()
-        run: node apps/desktop/editor224-journeys.mjs
+        run: REFERENCE_PREVIEW=1 node apps/desktop/editor224-journeys.mjs
       - name: Measure completion-only modules after the unchanged build
         if: always()
         run: |

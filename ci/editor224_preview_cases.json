@@ -1,0 +1,17 @@
+{
+  "heading": "## release **notes** and fixes ##",
+  "escapes": "two \\*stars\\* and &#42; &amp;",
+  "references": "[resolved][id] and [bad][no-link]\n\n[id]: https://example.invalid",
+  "images": "test ![x](https://example.invalid/im.png) finish",
+  "inline-html": "before <b>inner</b> after",
+  "block-html": "<script src='https://example.invalid/test'>hidden</script>\n\nend",
+  "code": "    indented line\n    two\n\n```js\nlet x = 2;\n\n```\n\n` a   b `",
+  "blockquote": "> first\n> second\n>\n> > nested",
+  "lists": "1. first\n2. second\n   - nested\n   - [x] task",
+  "table": "| name | value | other |\n| --- | --- | --- |\n|**alpha**|| x |\n|not full|",
+  "table-escapes": "| x | y |\n|---|---|\n| \\| | `a\\|b` |",
+  "links": "[a **title**](https://example.invalid) and <https://example.invalid>",
+  "strikethrough": "~one~ and ~~two~~",
+  "breaks": "first  \nsecond\\\nthird\n\n---",
+  "task": "- [ ] open\n- [x] fixed"
+}
