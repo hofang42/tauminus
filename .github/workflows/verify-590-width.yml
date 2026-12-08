@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Verify agent screen widths
+on:
+  push:
+    branches: [verify/590-agent-screen-width]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6b47152a1d5251c19f471c8c6671c831b27e3801
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "6b47152a1d5251c19f471c8c6671c831b27e3801"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/width-target" >> "$GITHUB_ENV"
+          cargo fmt -p tauminus-agents -- --check
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - name: Confirm old and new prompt behavior on bot head
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/baseline" a4ac27dcc889fafe3afe870b1b7a49e76b7027d2
+          for f in crates/tauminus-agents/src/screen/tests.rs crates/tauminus-agents/tests/fixtures.rs; do
+            cp "$f" "$RUNNER_TEMP/baseline/$f"
+          done
+          cd "$RUNNER_TEMP/baseline"
+          for name in five_columns_follow_the_desktop_unicode_11_cells a_five_column_prompt_matches_its_single_row_rule; do
+            if cargo test --locked -p tauminus-agents --lib --test fixtures "$name" > "$RUNNER_TEMP/$name.log" 2>&1; then
+              cat "$RUNNER_TEMP/$name.log"; exit 1
+            fi
+            tail -35 "$RUNNER_TEMP/$name.log"
+            grep -F "$name" "$RUNNER_TEMP/$name.log" | grep -F FAILED
+            grep -F '1 failed' "$RUNNER_TEMP/$name.log"
+          done
+      - name: Agent screen and recorded rule receivers
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p tauminus-agents --lib --test fixtures
+          pnpm --filter @tauminus/desktop exec vitest run src/features/terminal/screen-compare.test.ts
+      - name: Compare every scalar against the installed xterm provider
+        if: ${{ !cancelled() }}
+        run: |
+          node ci/agent-widths.mjs
+          node ci/agent-widths.mjs --write
+          git diff --exit-code
+      - name: Compile the isolated fuzz workspace against its lockfile
+        if: ${{ !cancelled() }}
+        run: cargo check --locked --manifest-path fuzz/Cargo.toml
+      - name: Rust dependency policy
+        if: ${{ !cancelled() }}
+        uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda
+        with:
+          arguments: --locked
+          command: check advisories bans licenses sources
+      - name: JavaScript production dependency policy
+        if: ${{ !cancelled() }}
+        run: pnpm audit --prod --audit-level high
+      - name: REUSE lint
+        if: ${{ !cancelled() }}
+        uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5
