@@ -16,6 +16,15 @@ if mode=='baseline':
   console.log("cold startup and Markdown with preview gzip", uncachedBytes(new Set([...cached, ...markdown, ...previewFiles]), new Set()));
   for (const c of previewFiles) console.log("preview asset", c.fileName, gzipSync(c.code,{level:9}).length);
 '''
+    s=s.replace("build: { write: false }","build: { write: true, outDir: '/tmp/tauminus-224-journeys' }")
+    extra += '''  console.log("editor facade", editor.exports);
+  const fs = await import("node:fs/promises");
+  await fs.writeFile("/tmp/tauminus-224-journeys/boundaries.json", JSON.stringify({
+    editor: editor.fileName, preview: preview.fileName,
+    startup: [...startup].map(c=>c.fileName),
+    sizes: Object.fromEntries(chunks.map(c=>[c.fileName, gzipSync(c.code,{level:9}).byteLength]))
+  }));
+'''
     test.write_text(s.replace(marker, extra+marker))
 else:
     cfg=Path('apps/desktop/vite.config.ts')
