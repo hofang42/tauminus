@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Windows SDK 589 MSVC verification
+on:
+  push:
+    branches: [verify/589-msvc-fe723726]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 170
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 1
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+      CARGO_TERM_COLOR: never
+      RUST_TEST_THREADS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Select the exact candidate and pinned Rust compiler
+        shell: pwsh
+        run: |
+          Copy-Item -LiteralPath '.github/verification/windows-sdk-589.py' -Destination "$env:RUNNER_TEMP/windows-sdk-589.py"
+          git checkout --detach fe7237265010af4fdc887d236995601af2cff193
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup show active-toolchain
+      - name: Reproduce the reviewed Windows type mismatch at the original revision
+        shell: pwsh
+        run: python -u "$env:RUNNER_TEMP/windows-sdk-589.py" control
+      - name: Start ssh-agent and Pageant
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-Service ssh-agent -StartupType Manual
+          Start-Service ssh-agent
+          $pageant = Join-Path $env:RUNNER_TEMP 'pageant.exe'
+          Invoke-WebRequest 'https://the.earth.li/~sgtatham/putty/0.85/w64/pageant.exe' -OutFile $pageant
+          $hash = (Get-FileHash $pageant -Algorithm SHA256).Hash
+          if ($hash -ne '3BD76B57FCD09ACC948268C753EA2077B0C557CA435323301A9B572661F98ECD') {
+            throw "pageant.exe has hash $hash"
+          }
+          Start-Process -FilePath $pageant -WindowStyle Hidden
+          Start-Sleep -Seconds 3
+          'TAUMINUS_WINDOWS_AGENTS=1' >> $env:GITHUB_ENV
+      - name: Check the fixed SSH adapter on Windows MSVC
+        shell: pwsh
+        run: python -u "$env:RUNNER_TEMP/windows-sdk-589.py" adapter
+      - name: Check all Windows workspace targets with the lockfile
+        shell: pwsh
+        run: python -u "$env:RUNNER_TEMP/windows-sdk-589.py" workspace-check
+      - name: Run the Windows workspace tests including OpenSSH and Pageant
+        shell: pwsh
+        run: python -u "$env:RUNNER_TEMP/windows-sdk-589.py" workspace-tests
+      - name: Preserve compiler diagnostics and test outcomes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-589-evidence
+          path: verification-589/
+          if-no-files-found: warn
