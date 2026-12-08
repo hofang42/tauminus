@@ -59,8 +59,7 @@ export function documentSearch(
             loaded = module;
             if (!this.alive) return;
             const { view, command, input, submit } = this;
-            const focused =
-              input && input.getRootNode() === view.root && view.root.activeElement === input;
+            const focused = input && view.root.activeElement === input;
             const value = input?.value;
             const start = input?.selectionStart;
             const end = input?.selectionEnd;
