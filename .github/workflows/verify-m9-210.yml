@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 080254fdfec1f5023a02c6e23cefbb51e06209cc
+          ref: 1fe056b5fde45dc6dcfbc35887d321cf0553c208
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
@@ -44,11 +44,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 080254fdfec1f5023a02c6e23cefbb51e06209cc
+          ref: 1fe056b5fde45dc6dcfbc35887d321cf0553c208
           persist-credentials: false
       - run: git rev-parse HEAD
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev libssl-dev
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: cargo fmt -p tauminus-sync --check
       - run: cargo test -p tauminus-sync --lib --locked engine::tests::demo_m9::m9_project_added_on_a_reaches_b_through_the_folder_target -- --exact
