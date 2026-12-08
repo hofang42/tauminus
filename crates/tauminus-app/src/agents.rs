@@ -2797,11 +2797,11 @@ impl AgentSessions {
         gated
     }
 
-    /// Sends the agent's cancel key to `key`: the user asked to stop.
+    /// Sends the agent's cancel key and returns the launch that accepted it.
     ///
     /// # Errors
     /// [`AgentError::NotFound`] and the runtime's.
-    pub async fn cancel(&self, key: &SessionKey) -> Result<(), AgentError> {
+    pub async fn cancel(&self, key: &SessionKey) -> Result<Option<LaunchToken>, AgentError> {
         if key.kind() == tauminus_domain::RuntimeKind::Plain {
             return self.cancel_plain(key).await;
         }
@@ -2837,20 +2837,21 @@ impl AgentSessions {
             record.report_after_cancel = true;
             record.cli
         };
-        Ok(self.runtime.cancel(key, cli, pane, launch.as_ref()).await?)
+        self.runtime.cancel(key, cli, pane, launch.as_ref()).await?;
+        Ok(launch)
     }
 
     /// The foreground PTY belongs to the launch. Check that it still belongs
     /// to this row when the writer takes the key, including after a disconnect.
-    async fn cancel_plain(&self, key: &SessionKey) -> Result<(), AgentError> {
+    async fn cancel_plain(&self, key: &SessionKey) -> Result<Option<LaunchToken>, AgentError> {
         let unavailable = |why: &str| AgentRuntimeError::Unavailable(why.to_owned());
-        let (id, interrupt) = {
+        let (id, interrupt, launch) = {
             let book = self.book();
             let record = book.records.get(key).ok_or(AgentError::NotFound)?;
             let id = record
                 .attached
                 .ok_or_else(|| unavailable("the agent's terminal is no longer attached"))?;
-            (id, cancel_key(record.cli)?)
+            (id, cancel_key(record.cli)?, record.agent.clone())
         };
         let busy = || unavailable("the agent's terminal is busy or has changed");
         let failed = |error: crate::session::SessionError| unavailable(&error.to_string());
@@ -2892,7 +2893,7 @@ impl AgentSessions {
             return Err(busy().into());
         }
         match tokio::time::timeout(HANDOFF, written).await {
-            Ok(Ok(true)) => Ok(()),
+            Ok(Ok(true)) => Ok(launch),
             _ => Err(busy().into()),
         }
     }
