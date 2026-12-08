@@ -220,6 +220,73 @@ async function frameControl(host: HTMLElement, view: EditorView, line: () => HTM
   };
 }
 
+/** Fork-only control after the untouched editor and terminal budgets have completed. */
+async function windowPaintControl(host: HTMLElement) {
+  const shellRoot = document.getElementById("root");
+  if (!shellRoot || shellRoot.contains(host))
+    throw new Error("Expected independent shell and editor roots");
+  const marker = document.createElement("span");
+  Object.assign(marker.style, {
+    position: "fixed",
+    top: "2px",
+    left: "2px",
+    zIndex: "2147483647",
+    display: "inline-block",
+    background: "white",
+    color: "black",
+  });
+  marker.textContent = "0";
+  document.body.append(marker);
+  const originalShell = shellRoot.style.visibility;
+  const originalEditor = host.style.visibility;
+  const results = [];
+  const kinds = ["both", "shell", "none", "editor", "editor", "none", "shell", "both"];
+  try {
+    for (const visible of kinds) {
+      shellRoot.style.visibility =
+        visible === "both" || visible === "shell" ? originalShell : "hidden";
+      host.style.visibility =
+        visible === "both" || visible === "editor" ? originalEditor : "hidden";
+      // oxlint-disable-next-line no-await-in-loop -- settle visibility before timing each trial
+      await painted(() => document.elementFromPoint(4, 4) === marker);
+      const times: number[] = [];
+      const firstFrames: number[] = [];
+      const frameGaps: number[] = [];
+      // oxlint-disable-next-line no-await-in-loop -- match the gated typing frame counter during each condition
+      await frameWindow(async () => {
+        for (let i = 0; i < 100; i++) {
+          // oxlint-disable-next-line no-await-in-loop -- preserve input cadence
+          await delay(37 + (i % 13));
+          const value = String(i + 1);
+          const start = performance.now();
+          marker.textContent = value;
+          const first = frame().then(() => performance.now());
+          // oxlint-disable-next-line no-await-in-loop -- both clocks refer to this exact update
+          const [firstAt, shownAt] = await Promise.all([
+            first,
+            painted(() => marker.textContent === value),
+          ]);
+          times.push(shownAt - start);
+          firstFrames.push(firstAt - start);
+          frameGaps.push(shownAt - firstAt);
+        }
+      });
+      results.push([
+        visible,
+        times.length,
+        reportMs(summarize(firstFrames).p95),
+        reportMs(summarize(frameGaps).p95),
+        reportMs(summarize(times).p95),
+      ]);
+    }
+    return results;
+  } finally {
+    shellRoot.style.visibility = originalShell;
+    host.style.visibility = originalEditor;
+    marker.remove();
+  }
+}
+
 /** Use one terminal's rectangle for the editor; the neighbouring terminal still receives the flood. */
 export async function editorBenchmark(
   shell: Workbench,
@@ -298,6 +365,7 @@ export async function editorBenchmark(
       unifiedMs?: number;
       splitMs?: number;
       frameControl?: Awaited<ReturnType<typeof frameControl>> | { error: string };
+      windowControl?: Awaited<ReturnType<typeof windowPaintControl>> | { error: string };
       errors: string[];
     } = { errors: [] };
     const root = createRoot(host);
@@ -361,6 +429,20 @@ export async function editorBenchmark(
         results.frameControl = { error: String(error).slice(0, 160) };
       } finally {
         diagnosticRoot.unmount();
+      }
+    }
+    if (import.meta.env.VITE_TAUMINUS_BENCH_WINDOW_LAYERS === "1") {
+      host.style.left = left + "px";
+      host.style.width = width + "px";
+      const controlRoot = createRoot(host);
+      try {
+        const { view } = await openEditor(controlRoot);
+        view.focus();
+        results.windowControl = await windowPaintControl(host);
+      } catch (error) {
+        results.windowControl = { error: String(error) };
+      } finally {
+        controlRoot.unmount();
       }
     }
     return results;

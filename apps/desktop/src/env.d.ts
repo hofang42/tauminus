@@ -6,6 +6,8 @@ interface ImportMetaEnv {
   readonly VITE_TAUMINUS_BENCH?: string;
   /** "1" adds editor frame diagnostics after the native benchmark budgets. */
   readonly VITE_TAUMINUS_BENCH_EDITOR_FRAMES?: string;
+  /** Enable the fork-only window visibility control after the native gates. */
+  readonly VITE_TAUMINUS_BENCH_WINDOW_LAYERS?: string;
   /** "dom" or "webgl" pins the terminal renderer at build time; else auto. */
   readonly VITE_TAUMINUS_RENDERER?: string;
 }
