@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Guarded Codex launch receiver for 651
+on:
+  push:
+    branches: [verify/651-guarded-receiver-2d444e61]
+permissions:
+  contents: read
+jobs:
+  receiver:
+    runs-on: windows-latest
+    timeout-minutes: 100
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 2d444e61b5f9d62a2d01d5437dd282a5dc22be46
+          persist-credentials: false
+      - name: Exercise the guarded launch on its exact integrated source
+        shell: pwsh
+        run: |
+          $source = git rev-parse HEAD
+          if ($source -ne '2d444e61b5f9d62a2d01d5437dd282a5dc22be46') { throw "Unexpected source $source" }
+          if (git status --porcelain) { throw 'Checkout contains changes' }
+          $test = 'agents::tests::runtime::a_guarded_codex_launch_checks_the_preset_before_opening_the_broker'
+          cargo test --locked --target x86_64-pc-windows-msvc -p tauminus-desktop --lib $test -- --exact --test-threads=1 2>&1 | Tee-Object "$env:RUNNER_TEMP/651-test.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $log = Get-Content -Raw "$env:RUNNER_TEMP/651-test.log"
+          if (-not $log.Contains("test $test ... ok") -or -not $log.Contains('test result: ok. 1 passed; 0 failed;')) { throw 'Missing exact test result' }
