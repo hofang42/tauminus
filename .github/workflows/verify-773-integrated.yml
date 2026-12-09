@@ -28,12 +28,12 @@ jobs:
       - name: Check out the task-loop integration
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 3dd895203a5b20b4ae10e66ac77c68eaea8c1933
+          ref: ca5e9edc91385d15b185c99833293431a0b915ba
           persist-credentials: false
 
       - name: Verify the source and prepare an empty Cargo target
         run: |
-          test "$(git rev-parse HEAD)" = '3dd895203a5b20b4ae10e66ac77c68eaea8c1933'
+          test "$(git rev-parse HEAD)" = 'ca5e9edc91385d15b185c99833293431a0b915ba'
           test ! -e "$CARGO_TARGET_DIR"
           mkdir "$CARGO_TARGET_DIR"
           mkdir -p apps/desktop/dist
