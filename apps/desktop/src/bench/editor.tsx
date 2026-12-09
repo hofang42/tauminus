@@ -236,6 +236,7 @@ export async function editorBenchmark(
   neighbour: Pick<TerminalController, "terminal">,
   flood: () => Promise<void>,
   observeFrames = import.meta.env.VITE_TAUMINUS_BENCH_EDITOR_FRAMES === "1",
+  traceReady?: (standard: unknown) => void,
 ) {
   const { left, top, width, height } = slot.getBoundingClientRect();
   const other = neighbour.terminal.element;
@@ -370,6 +371,21 @@ export async function editorBenchmark(
         results.frameControl = { error: String(error).slice(0, 160) };
       } finally {
         diagnosticRoot.unmount();
+      }
+    }
+    if (traceReady && !results.errors.length && results.keys?.n === 100 && results.cat) {
+      host.style.left = left + "px";
+      host.style.width = width + "px";
+      const traceRoot = createRoot(host);
+      try {
+        const { traceEditor } = await import("./native-editor-trace.ts");
+        const { view } = await openEditor(traceRoot);
+        view.focus();
+        await traceEditor(view, line, other, () => traceReady(results));
+      } catch (error) {
+        console.error("Native capture failed", error);
+      } finally {
+        traceRoot.unmount();
       }
     }
     return results;

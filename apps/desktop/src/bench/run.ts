@@ -745,11 +745,18 @@ export async function finishBenchmark(
     const { editorBenchmark } = await import("./editor.tsx");
     const slot = quiet.terminal.element;
     if (!slot) throw new Error("The editor benchmark needs a visible terminal");
-    editor = await editorBenchmark(shell, slot, neighbour, async () => {
-      type(neighbour, "xtask flood text 100 editor");
-      if (!(await waitFor(() => floodFinished(neighbour, "editor"), 300_000)))
-        throw new Error("The editor's 100 MiB flood did not finish");
-    });
+    editor = await editorBenchmark(
+      shell,
+      slot,
+      neighbour,
+      async () => {
+        type(neighbour, "xtask flood text 100 editor");
+        if (!(await waitFor(() => floodFinished(neighbour, "editor"), 300_000)))
+          throw new Error("The editor's 100 MiB flood did not finish");
+      },
+      false,
+      (standard) => note(quiet, "native224 capture ready " + JSON.stringify(standard)),
+    );
   } catch (error) {
     editor = { error: error instanceof Error ? error.message : String(error) };
   }

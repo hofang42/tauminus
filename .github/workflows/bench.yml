@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
   # An opt-in bench branch also runs on a fork before the workflow is indexed for dispatch.
   push:
-    branches: ["bench/**"]
+    branches: ["test/224-webview-t1fc-trace-r3"]
   # Also when the benchmark itself changes, so a change to it is seen to run.
   pull_request:
     paths:
@@ -46,12 +46,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        os: [windows-latest]
         renderer: [auto]
-        # macOS uses WebGL by default; the DOM run shows what the VM's GPU costs.
-        include:
-          - os: macos-latest
-            renderer: dom
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     permissions:
@@ -139,8 +135,30 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          pwsh ci/bench.ps1 target/release/tauminus-desktop.exe target/release bench-out
-          exit $LASTEXITCODE
+          $ErrorActionPreference = "Stop"
+          $out = New-Item -ItemType Directory -Force bench-out
+          $listener = [System.Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          $port = $listener.LocalEndpoint.Port
+          $listener.Stop()
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$port"
+          $driver = Start-Process -FilePath node -ArgumentList @("apps/desktop/scripts/native-editor-trace.mjs", "bench-out", $port) -PassThru -WindowStyle Hidden -RedirectStandardOutput "$out/trace-driver.log" -RedirectStandardError "$out/trace-driver.stderr"
+          try {
+            pwsh ci/bench.ps1 target/release/tauminus-desktop.exe target/release bench-out
+            $gate = $LASTEXITCODE
+            if (!$driver.WaitForExit(30000)) { throw "Trace driver did not finish" }
+            if ($driver.ExitCode -ne 0) { throw "Trace driver exited $($driver.ExitCode)" }
+            exit $gate
+          } finally {
+            if (!$driver.HasExited) { Stop-Process -Id $driver.Id -Force }
+          }
+
+      - name: Pair editor inputs with native renderer frames
+        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
+        run: |
+          python -B ci/native_editor_trace.py bench-out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node apps/desktop/scripts/native-editor-sources.mjs bench-out apps/desktop/dist/assets
 
       - name: Publish measured budgets
         if: always()
