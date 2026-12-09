@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Verify managed quota fixtures
+on:
+  push:
+    branches: [verify/766-managed-quota-b4016c06811c]
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: '1'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b4016c06811c538ebaa47df14c1274206c502575
+          persist-credentials: false
+      - name: Install native dependencies and verify exact product
+        run: |
+          test "$(git rev-parse HEAD)" = 'b4016c06811c538ebaa47df14c1274206c502575'
+          echo "Product SHA $(git rev-parse HEAD)"
+          mkdir -p apps/desktop/dist
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev xvfb xauth
+          rustup show active-toolchain || rustup toolchain install
+          cargo fmt --all -- --check
+      - name: Check managed service with local fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          if cargo test --locked -j1 -p tauminus-managed -- --test-threads=1 > "$RUNNER_TEMP/test.log" 2>&1; then
+            grep -E "^test result:|^test [a-zA-Z0-9_:]+ [.][.][.] ok$" "$RUNNER_TEMP/test.log"
+          else
+            grep -E "^error|^ +--> |^thread .* panicked at|^test .* [.][.][.] FAILED$|^test result:" "$RUNNER_TEMP/test.log" || true
+            exit 1
+          fi
+      - name: Check desktop with local fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          if xvfb-run -a cargo test --locked -j1 -p tauminus-desktop --lib -- cloud::quota::tests cloud::managed::tests --test-threads=1 > "$RUNNER_TEMP/test.log" 2>&1; then
+            grep -E "^test result:|^test [a-zA-Z0-9_:]+ [.][.][.] ok$" "$RUNNER_TEMP/test.log"
+          else
+            grep -E "^error|^ +--> |^thread .* panicked at|^test .* [.][.][.] FAILED$|^test result:" "$RUNNER_TEMP/test.log" || true
+            exit 1
+          fi
