@@ -16,7 +16,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       BASE: d9842078c3b3fcce9bb8d8f3cc92c62bd29ebef1
-      HEAD: 891ccbf1035ac847c0fcdd598924eb9afb645b66
+      HEAD: c54588352188b2542494767cff44d41ff0532c45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
