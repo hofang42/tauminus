@@ -6,8 +6,89 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from bench_mixed import check, configure_desktop
+from bench_mixed import check, configure_desktop, main, sample_memory
+
+
+class WebKitMemoryTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.proc = Path(temp.name)
+        self.report = {"samples": [], "webkitMemory": []}
+        self.web = {(21, 300): (19, 234, "WebKitWebProces"), (22, 301): (8, 100, "WebKitNetworkPr")}
+        for (pid, start), (_, _, name) in self.web.items():
+            directory = self.proc / str(pid)
+            directory.mkdir()
+            (directory / "stat").write_text(f"{pid} ({name}) S " + "0 " * 18 + str(start))
+            (directory / "smaps_rollup").write_text(
+                "00400000-00500000 ---p 00000000 00:00 0 [rollup]\n"
+                "Rss: 250 kB\nPss: 140 kB\nAnonymous: 90 kB\n"
+                "Private_Clean: 17 kB\nPrivate_Dirty: 73 kB\nShared_Clean: 150 kB\nShared_Dirty: 10 kB\n"
+                "Pss_Anon: 85 kB\nPss_File: 50 kB\nPss_Shmem: 5 kB\n"
+            )
+
+    def sample(self, elapsed=0.012, discovery_error=None):
+        with (patch("bench_mixed.process_sample", return_value=({(8, 1): (0, 1024, "app")}, self.web),
+                    side_effect=discovery_error),
+              patch("bench_mixed.time.time", return_value=123.5),
+              patch("bench_mixed.time.perf_counter", side_effect=[10.0, 10.0 + elapsed])):
+            delay = sample_memory(8, self.report, self.proc)
+        return self.report["webkitMemory"][-1], delay
+
+    def test_rollups_keep_the_original_rss_and_cadence(self):
+        detail, delay = self.sample()
+        self.assertEqual(self.report["samples"], [[123500, 1024, 334, "21/300,22/301"]])
+        self.assertEqual(detail["atMs"], self.report["samples"][0][0])
+        self.assertAlmostEqual(detail["elapsedMs"], 12)
+        self.assertAlmostEqual(delay, .988)
+        web, network = detail["processes"]
+        self.assertEqual((web["pid"], web["startTicks"], web["name"], web["statRssKiB"]),
+                         (21, 300, "WebKitWebProces", 234))
+        self.assertEqual(network["statRssKiB"], 100)
+        self.assertEqual(web["smapsRollupKiB"]["Rss"], 250)
+        self.assertEqual(web["smapsRollupKiB"]["Private_Dirty"], 73)
+        self.assertEqual(web["smapsRollupKiB"]["Pss_File"], 50)
+
+    def test_missing_rollup_and_replacement_are_explicit_per_process_gaps(self):
+        (self.proc / "21" / "smaps_rollup").unlink()
+        stat = self.proc / "22" / "stat"
+        stat.write_text(stat.read_text().replace("301", "401"))
+        detail, delay = self.sample(1.2)
+        missing, replaced = detail["processes"]
+        self.assertIn("error", missing)
+        self.assertIn("identity", replaced["error"])
+        self.assertNotIn("smapsRollupKiB", missing)
+        self.assertNotIn("smapsRollupKiB", replaced)
+        self.assertEqual(self.report["samples"][0][2], 334)
+        self.assertEqual(delay, 0)
+
+    def test_discovery_gap_retains_the_gate_sample_and_diagnostic_reason(self):
+        detail, _ = self.sample(discovery_error=RuntimeError("no live WebKit web-content process"))
+        self.assertEqual(self.report["samples"], [[123500, 0, 0, ""]])
+        self.assertEqual(detail["processes"], [])
+        self.assertIn("no live WebKit", detail["error"])
+
+    def test_incomplete_rollup_preserves_other_pid_and_artifact_after_failure(self):
+        (self.proc / "21" / "smaps_rollup").write_text("Rss: 7 kB\n")
+        detail, _ = self.sample()
+        missing, observed = detail["processes"]
+        self.assertIn("missing smaps_rollup fields", missing["error"])
+        self.assertNotIn("smapsRollupKiB", missing)
+        self.assertEqual(observed["smapsRollupKiB"]["Rss"], 250)
+
+        def interrupted(_binary, _xtask, _out, _scratch, report):
+            report.update(self.report)
+            raise RuntimeError("desktop exited")
+
+        artifact = self.proc / "out"
+        args = ["bench_mixed", __file__, __file__, str(artifact)]
+        with patch("sys.argv", args), patch("bench_mixed.measure", interrupted), patch("builtins.print"):
+            self.assertEqual(main(), 1)
+        saved = json.loads((artifact / "mixed.json").read_text())
+        self.assertEqual(saved["failed"], ["desktop exited"])
+        self.assertEqual(saved["webkitMemory"], [detail])
 
 
 class ScratchDesktopTest(unittest.TestCase):

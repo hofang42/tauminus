@@ -24,6 +24,58 @@ def complete_window(times, start, end, max_gap):
             and all(0 < b - a <= max_gap for a, b in zip(times, times[1:])))
 
 
+ROLLUP_FIELDS = {"Rss", "Pss", "Anonymous", "Private_Clean", "Private_Dirty",
+                 "Shared_Clean", "Shared_Dirty", "Pss_Anon", "Pss_File", "Pss_Shmem"}
+
+
+def webkit_pages(proc, pid, start, name, stat_rss):
+    detail = {"pid": pid, "startTicks": start, "name": name, "statRssKiB": stat_rss}
+    directory = proc / str(pid)
+    try:
+        pages = {}
+        for line in (directory / "smaps_rollup").read_text().splitlines():
+            field, _, raw = line.partition(":")
+            if field in ROLLUP_FIELDS:
+                value, unit = raw.split()
+                if unit != "kB" or not value.isdecimal() or field in pages:
+                    raise ValueError(f"invalid {field} in smaps_rollup")
+                pages[field] = int(value)
+        if ROLLUP_FIELDS != pages.keys():
+            raise ValueError(f"missing smaps_rollup fields: {sorted(ROLLUP_FIELDS - pages.keys())}")
+        # /proc paths can be reused between discovery and this read. Match the
+        # final identity before associating the pages with the earlier RSS.
+        comm, fields = (directory / "stat").read_text(errors="replace").rsplit(")", 1)
+        if comm != f"{pid} ({name}" or int(fields.split()[19]) != start:
+            raise ValueError("process identity changed during smaps_rollup read")
+        detail["smapsRollupKiB"] = pages
+    except (OSError, ValueError, IndexError) as error:
+        detail["error"] = str(error)
+    return detail
+
+
+def sample_memory(pid, report, proc=Path("/proc")):
+    """Record the original gate sample, then its page diagnostics. Return time left until the next poll."""
+    try:
+        backend, web = process_sample(pid)
+    except RuntimeError as error:
+        web = {}
+        sample = [round(time.time() * 1000), 0, 0, ""]
+        detail = {"error": str(error)}
+    else:
+        ids = ",".join(f"{p}/{start}" for p, start in sorted(web))
+        sample = [round(time.time() * 1000), rss_kib(backend), rss_kib(web), ids]
+        detail = {}
+    report["samples"].append(sample)
+    started = time.perf_counter()
+    detail["atMs"] = sample[0]
+    detail["processes"] = [webkit_pages(proc, p, start, name, rss)
+                           for (p, start), (_, rss, name) in sorted(web.items())]
+    report["webkitMemory"].append(detail)
+    elapsed = time.perf_counter() - started
+    detail["elapsedMs"] = round(elapsed * 1000, 3)
+    return max(0, 1 - elapsed)
+
+
 def check(report):
     scenario = report["scenario"]
     start, end = scenario["startedAt"], scenario["endedAt"]
@@ -191,16 +243,7 @@ def measure(binary, xtask, out, scratch, report):
             while not raw.exists():
                 if app.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError(f"mixed report missing, desktop exit {app.poll()}")
-                try:
-                    backend, web = process_sample(app.pid)
-                except RuntimeError:
-                    # WebKit has not started or has disappeared. Record the gap.
-                    sample = [round(time.time() * 1000), 0, 0, ""]
-                else:
-                    ids = ",".join(f"{pid}/{start}" for pid, start in sorted(web))
-                    sample = [round(time.time() * 1000), rss_kib(backend), rss_kib(web), ids]
-                report["samples"].append(sample)
-                time.sleep(1)
+                time.sleep(sample_memory(app.pid, report))
     native = json.loads(raw.read_text())
     if "error" in native:
         raise RuntimeError(native["error"])
@@ -220,7 +263,7 @@ def main():
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    report = {"samples": []}
+    report = {"samples": [], "webkitMemory": []}
     with tempfile.TemporaryDirectory(prefix="tauminus-mixed-") as temp:
         try:
             measure(args.binary.resolve(strict=True), args.xtask.resolve(strict=True), out, Path(temp), report)
@@ -228,7 +271,7 @@ def main():
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
             report["failed"] = [str(error)]
     (out / "mixed.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
-    print(json.dumps({k: v for k, v in report.items() if k not in ("samples", "overlap")}, indent=2))
+    print(json.dumps({k: v for k, v in report.items() if k not in ("samples", "overlap", "webkitMemory")}, indent=2))
     return int(bool(report["failed"]))
 
 
