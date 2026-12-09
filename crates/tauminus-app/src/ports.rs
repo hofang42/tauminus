@@ -524,6 +524,10 @@ pub trait Terminator: Send + Sync + 'static {
         None
     }
 
+    /// Confirms that the original local process was reaped, independently of sink closure.
+    #[cfg(target_os = "linux")]
+    fn reaped(&self) -> Option<watch::Receiver<bool>> { None }
+
     /// Asks the remote side to end, as closing a terminal window does.
     fn terminate(&self);
 

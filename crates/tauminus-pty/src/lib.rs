@@ -117,7 +117,11 @@ impl PtyLauncher for NativePtyLauncher {
         let read_ready = readiness.clone();
         let master = Arc::new(Mutex::new(pair.master));
         let guard = Arc::new(process::ProcessGuard::default());
+        #[cfg(target_os = "linux")]
+        let (reaped_tx, reaped) = tokio::sync::watch::channel(false);
         let terminator = PtyTerminator {
+            #[cfg(target_os = "linux")]
+            reaped,
             guard: Arc::clone(&guard),
             killer: Mutex::new(child.clone_killer()),
             #[cfg(unix)]
@@ -142,7 +146,9 @@ impl PtyLauncher for NativePtyLauncher {
         thread::Builder::new()
             .name("pty-waiter".into())
             .spawn(move || {
-                let code = process::wait_for_exit(child, &guard);
+                let (code, _reaped) = process::wait_for_exit(child, &guard);
+                #[cfg(target_os = "linux")]
+                if _reaped { reaped_tx.send_replace(true); }
                 let _ = reader_done_rx.recv_timeout(EXIT_DRAIN);
                 let _ = events_tx.blocking_send(TerminalEvent::Exited { code });
             })?;
@@ -166,6 +172,8 @@ impl PtyLauncher for NativePtyLauncher {
 /// Dropping the terminator terminates the shell: once the session's owner is
 /// gone, nothing can read its output.
 struct PtyTerminator {
+    #[cfg(target_os = "linux")]
+    reaped: tokio::sync::watch::Receiver<bool>,
     guard: Arc<process::ProcessGuard>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     #[cfg(unix)]
@@ -197,6 +205,8 @@ impl PtyTerminator {
 }
 
 impl Terminator for PtyTerminator {
+    #[cfg(target_os = "linux")]
+    fn reaped(&self) -> Option<tokio::sync::watch::Receiver<bool>> { Some(self.reaped.clone()) }
     #[cfg(target_os = "linux")]
     fn local_run_peer(&self) -> Option<Arc<dyn tauminus_app::ports::LocalRunPeer>> {
         if !run_peer::supported() {

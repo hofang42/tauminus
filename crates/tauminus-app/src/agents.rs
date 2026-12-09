@@ -3717,7 +3717,7 @@ impl AgentSessions {
     fn stream_closed(&self, session: SessionId, lost: bool) {
         let mut book = self.book();
         if !lost {
-            book.orchestration.worker_exited(session);
+            book.orchestration.worker_exited(session, false);
         }
         if let Some(key) = book.detach_current(session) {
             if !lost && key.instance.kind() == tauminus_domain::RuntimeKind::Plain {

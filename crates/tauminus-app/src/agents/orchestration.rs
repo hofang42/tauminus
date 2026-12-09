@@ -73,6 +73,7 @@ struct Slot {
     /// Once an enqueue succeeds, only native confirmation of exit or failed launch frees it.
     admitted: bool,
     stream: Option<SessionId>,
+    native_exit: bool,
 }
 
 #[derive(Debug, Default)]
@@ -93,14 +94,12 @@ impl Registry {
             .retain(|_, slot| slot.admitted || !Arc::ptr_eq(&slot.parent, parent));
     }
 
-    pub(super) fn worker_exited(&mut self, stream: SessionId) {
-        if let Some(key) = self.workers.remove(&stream)
-            && self
-                .slots
-                .get(&key)
-                .is_some_and(|slot| slot.stream == Some(stream))
+    pub(super) fn worker_exited(&mut self, stream: SessionId, native_exit: bool) {
+        if let Some(key) = self.workers.get(&stream)
+            && self.slots.get(key).is_some_and(|slot| slot.stream == Some(stream) && slot.native_exit == native_exit)
         {
-            self.slots.remove(&key);
+            self.slots.remove(key);
+            self.workers.remove(&stream);
         }
     }
 
@@ -371,7 +370,7 @@ impl RunGrant {
                 reservation: Arc::clone(&reservation),
                 parent: Arc::clone(&self.parent),
                 admitted: false,
-                stream: None,
+                stream: None, native_exit: false,
             },
         );
         Ok(WorkerReservation {
@@ -499,6 +498,24 @@ impl AdmittedWorker {
         stream: SessionId,
         handle: &super::StreamHandle,
     ) -> Result<(), GrantError> {
+        self.bind(stream, handle, false)
+    }
+
+    /// Only the native waiter's positive reap acknowledgement releases this slot. A closed
+    /// widget or a lost output stream does not establish that the process exited.
+    pub fn bind_process(&self, stream: SessionId, handle: &super::StreamHandle,
+        mut reaped: tokio::sync::watch::Receiver<bool>) -> Result<(), GrantError> {
+        self.bind(stream, handle, true)?;
+        let book = self.book.clone();
+        tokio::spawn(async move {
+            if reaped.wait_for(|done| *done).await.is_ok() && let Some(book) = book.upgrade() {
+                book.lock().unwrap_or_else(PoisonError::into_inner).orchestration.worker_exited(stream, true);
+            }
+        });
+        Ok(())
+    }
+
+    fn bind(&self, stream: SessionId, handle: &super::StreamHandle, native_exit: bool) -> Result<(), GrantError> {
         let book = self.book.upgrade().ok_or(GrantError::Parent)?;
         let mut book = book.lock().unwrap_or_else(PoisonError::into_inner);
         if book.orchestration.workers.contains_key(&stream) {
@@ -513,11 +530,12 @@ impl AdmittedWorker {
             })
             .ok_or(GrantError::Parent)?;
         slot.stream = Some(stream);
+        slot.native_exit = native_exit;
         book.orchestration
             .workers
             .insert(stream, self.child.clone());
         if handle.has_ended() && !handle.was_lost() {
-            book.orchestration.worker_exited(stream);
+            book.orchestration.worker_exited(stream, false);
         }
         Ok(())
     }

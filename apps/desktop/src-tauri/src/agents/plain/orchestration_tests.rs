@@ -26,6 +26,7 @@ fn parent_cli() {
     let name = report.to_str().unwrap();
     let args = match name {
         "task-only" => vec!["task".into(), "create".into(), name.into()],
+        "fanout" => vec!["worker".into(), "fan-out".into(), "2".into(), "--model literal prompt with spaces".into()],
         "exit-status" => vec!["worker".into(), "status".into()],
         _ => vec!["worker".into(), "start".into(), "codex".into(), name.into()],
     };
@@ -78,6 +79,7 @@ fn orchestration_foreground_command_starts_one_scoped_worker_and_revokes_the_liv
     fs::write(&helper, format!(r#"#!/bin/sh
 if [ -z "$TAUMINUS_PARENT_SOCKET" ]; then
   pwd -P >> {observed_workers}
+  for arg in "$@"; do printf '%s\n' "$arg" >> worker-arguments; done
   read -r finish
 elif [ -f finish-parent ]; then
   printf '%s\n' "$TAUMINUS_PARENT_SOCKET" > exit-endpoint
@@ -85,7 +87,7 @@ elif [ -f finish-parent ]; then
   while [ ! -f allow-exit ]; do sleep 0.02; done
 else
   printf '%s\n' "$TAUMINUS_PARENT_SOCKET" > endpoint
-  for name in replacement task-only first second third fourth fifth after revoked; do
+  for name in replacement task-only first second third fourth fifth after fanout changed revoked; do
     while [ ! -f "allow-$name" ]; do sleep 0.02; done
     TAUMINUS_WORKER_TEST_REPORT="$name" {test_bin} --exact agents::plain::orchestration_tests::parent_cli
   done
@@ -211,6 +213,25 @@ fi
     let actual = folders.lines().map(PathBuf::from).collect::<std::collections::BTreeSet<_>>();
     let expected: std::collections::BTreeSet<PathBuf> = ["first","second","third","fourth","after"].map(directory_of).into_iter().collect();
     assert_eq!(actual, expected);
+    let running: Vec<_> = agents.sessions.rows().into_iter().filter(|row| row.orchestration_stream.is_none()).filter_map(|row| row.attached).collect();
+    assert_eq!(running.len(),4);
+    for stream in &running { sessions.close(*stream).unwrap(); }
+    let deadline = Instant::now()+Duration::from_secs(10);
+    while agents.sessions.rows().iter().any(|row| row.attached.is_some_and(|id| running.contains(&id))) {
+        assert!(Instant::now() < deadline); std::thread::sleep(Duration::from_millis(20));
+    }
+    let fanned = run("fanout");
+    let names: Vec<_> = fanned.strip_prefix("ok ").expect(&fanned).split_whitespace().map(|branch| branch.strip_prefix("task/").unwrap()).collect();
+    assert_eq!(names.len(),2);
+    assert_ne!(names[0],names[1]);
+    for name in names {
+        let args = observed(&directory_of(name).join("worker-arguments"));
+        assert!(args.lines().any(|line| line == "--model literal prompt with spaces"), "{args:?}");
+    }
+    assert!(std::process::Command::new("git").args(["config","--local","tauminus.worktreeSetup",r#"["/usr/bin/touch","changed-command-ran"]"#]).current_dir(&root).status().unwrap().success());
+    assert!(run("changed").starts_with("refused "));
+    assert!(!directory_of("changed").exists());
+
     assert_eq!(call(&app, "agent_revoke_orchestration", json!({"session": opened["session"]})).unwrap(), true);
     assert_eq!(call(&app, "agent_revoke_orchestration", json!({"session": opened["session"]})).unwrap(), false);
     assert!(run("revoked").starts_with("refused "));

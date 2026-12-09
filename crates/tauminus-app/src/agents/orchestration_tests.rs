@@ -329,3 +329,21 @@ async fn orchestration_dispatch_rejects_a_different_project_or_folder_before_adm
         ));
     }
 }
+
+#[tokio::test]
+async fn orchestration_a_closed_widget_does_not_release_an_unreaped_process() {
+    let world = world();
+    let (parent, _) = orchestration_parent(&world, 1, project());
+    world.agents.set_project_worker_limit(project(), std::num::NonZeroUsize::new(1).unwrap());
+    let receipt = parent.reserve_worker(&token(8), AgentMode::Supervised).unwrap()
+        .dispatch(&saved(project()), |_, _| true).unwrap().unwrap();
+    let (reaped, receiver) = tokio::sync::watch::channel(false);
+    let stream = open(&world);
+    receipt.bind_process(stream, &StreamHandle::default(), receiver).unwrap();
+    world.agents.stream_ended(stream);
+    assert!(matches!(parent.reserve_worker(&token(9), AgentMode::Supervised), Err(orchestration::GrantError::Limit)));
+    reaped.send_replace(true);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while parent.reserve_worker(&token(9), AgentMode::Supervised).is_err() { tokio::task::yield_now().await; }
+    }).await.unwrap();
+}

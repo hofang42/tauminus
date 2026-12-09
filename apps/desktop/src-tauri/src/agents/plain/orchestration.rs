@@ -148,10 +148,10 @@ impl Receiver {
             let mut input = Vec::new();
             let read = tokio::time::timeout(
                 Duration::from_secs(2),
-                (&mut socket).take(161).read_to_end(&mut input),
+                (&mut socket).take(4201).read_to_end(&mut input),
             )
             .await;
-            if !matches!(read, Ok(Ok(_))) || input.len() > 160 || !peer.owns(&proof) {
+            if !matches!(read, Ok(Ok(_))) || input.len() > 4200 || !peer.owns(&proof) {
                 continue;
             }
             let reply = if input == b"status\n" {
@@ -161,6 +161,25 @@ impl Receiver {
                     .map_err(launch_error)
             } else {
                 match parse_request(&input) {
+                    Some(Request::FanOut(count, prompt)) => {
+                        let mut branches = Vec::new();
+                        let mut failure = None;
+                        for _ in 0..count {
+                            let socket = match proof.try_clone() {
+                                Ok(socket) => socket,
+                                Err(e) => {failure = Some(launch_error(e)); break}
+                            };
+                            match worker.handle(&grant, Request::Start(AgentCli::Codex, None, Some(prompt)), Arc::clone(&peer), socket, Arc::clone(&self.root)).await {
+                                Ok(reply) => branches.push(reply.trim().trim_start_matches("ok ").to_owned()),
+                                Err(e) => {failure = Some(e); break}
+                            }
+                        }
+                        match failure {
+                            Some(e) if !branches.is_empty() => Err(launch_error(format!("Started {}. {}", branches.join(", "), e.message))),
+                            Some(e) => Err(e),
+                            None => Ok(format!("ok {}\n", branches.join(" "))),
+                        }
+                    }
                     Some(request) => worker.handle(&grant, request, Arc::clone(&peer), proof, Arc::clone(&self.root)).await,
                     None => Err(launch_error("Unknown worker or task request.")),
                 }
@@ -174,12 +193,18 @@ impl Receiver {
 }
 
 enum Request<'a> {
-    Start(AgentCli, Option<&'a str>),
+    Start(AgentCli, Option<&'a str>, Option<&'a str>),
+    FanOut(u8, &'a str),
     Create(&'a str),
 }
 
 fn parse_request(input: &[u8]) -> Option<Request<'_>> {
     let text = std::str::from_utf8(input).ok()?.strip_suffix('\n')?;
+    if let Some((count, prompt)) = text.strip_prefix("fan-out ").and_then(|s| s.split_once('\n')) {
+        let count = count.parse::<u8>().ok()?;
+        return ((2..=4).contains(&count) && !prompt.trim().is_empty() && prompt.len() <= 4096
+            && !prompt.chars().any(|c| c.is_control())).then_some(Request::FanOut(count, prompt));
+    }
     let mut parts = text.split(' ');
     let verb = parts.next()?;
     let first = parts.next()?;
@@ -189,7 +214,7 @@ fn parse_request(input: &[u8]) -> Option<Request<'_>> {
         && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c,b'-'|b'_'));
     match verb {
         "create" if arg.is_none() && name_valid(first) => Some(Request::Create(first)),
-        "start" if arg.is_none_or(name_valid) => AgentCli::from_id(first).filter(|cli| *cli != AgentCli::Custom).map(|cli| Request::Start(cli,arg)),
+        "start" if arg.is_none_or(name_valid) => AgentCli::from_id(first).filter(|cli| *cli != AgentCli::Custom).map(|cli| Request::Start(cli,arg,None)),
         _ => None,
     }
 }
@@ -249,9 +274,10 @@ impl WorkerLauncher {
         let authority = Arc::new(Caller { peer, socket: proof, reservation: reservation.authority(), root });
         authority.check().map_err(launch_error)?;
         let generated = format!("worker-{}", token.as_str());
-        let (cli, task) = match request {
-            Request::Create(name) => (None, name),
-            Request::Start(cli, name) => (Some(cli), name.unwrap_or(&generated)),
+        let (cli, task, prompt) = match request {
+            Request::Create(name) => (None, name, None),
+            Request::Start(cli, name, prompt) => (Some(cli), name.unwrap_or(&generated), prompt),
+            Request::FanOut(_, _) => return Err(launch_error("A fan-out must dispatch each worker individually.")),
         };
         let (tree, setup) = self.projects.create_for_run(&scope.project, &scope.folder, task, &self.approved_setup,
             Arc::clone(&authority) as Arc<dyn TaskRunAuthority>).await.map_err(launch_error)?;
@@ -259,8 +285,8 @@ impl WorkerLauncher {
         let reply = format!("ok {}\n", tree.branch);
         let Some(cli) = cli else { return Ok(reply); };
         let (key, attach) = self.agents.reserve_plain(&scope.host, &token)?;
-        let conversation =
-            tauminus_agents::runtime::plain_conversation(cli, &[]).map_err(launch_error)?;
+        let args = prompt.map_or_else(Vec::new, |prompt| vec!["--".to_owned(), prompt.to_owned()]);
+        let conversation = tauminus_agents::runtime::plain_conversation(cli, &args).map_err(launch_error)?;
         let plan = Launcher::new(Arc::new(PreflightInventory(Arc::clone(&self.inventory))))
             .with_helper(Arc::clone(&self.helper))
             .plan(
@@ -269,7 +295,7 @@ impl WorkerLauncher {
                 &LaunchRequest {
                     cli,
                     mode: AgentMode::Supervised,
-                    args: vec![],
+                    args: args.clone(),
                     agent: token.clone(),
                     session: None,
                     hook: None,
@@ -334,6 +360,7 @@ impl WorkerLauncher {
         })
         .await
         .map_err(launch_error)??;
+        let reaped = stream.terminator.reaped().ok_or_else(|| launch_error("The worker process has no native exit witness."))?;
         let (sink, handle) = self.agents.sink(WorkerOutput);
         let mut meta = SessionMeta::local();
         meta.agent = true;
@@ -341,7 +368,7 @@ impl WorkerLauncher {
         let enrolled = (|| {
             handle.set(session).expect("new worker stream handle");
             receipt
-                .bind_stream(session, &handle)
+                .bind_process(session, &handle, reaped)
                 .map_err(launch_error)?;
             let request = StartRequest {
                 host: scope.host,
@@ -349,7 +376,7 @@ impl WorkerLauncher {
                 folder: Some(tree.path.to_string()),
                 mode: AgentMode::Supervised,
                 cli,
-                args: vec![],
+                args,
                 executable: None,
             };
             self.agents.record_plain(
