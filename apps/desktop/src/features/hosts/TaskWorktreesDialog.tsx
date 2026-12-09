@@ -69,7 +69,7 @@ function TaskWorktreesForm({
       ? "This computer"
       : (shell.hosts.getSnapshot().view.hosts.find((host) => host.id === project.host)?.label ??
         project.host);
-  const [remoteOrigin, setRemoteOrigin] = useState<string>();
+  const [remoteSetup, setRemoteSetup] = useState<[string, string[][] | null]>();
   const [entries, setEntries] = useState<TaskWorktreeView[]>();
   const [comparing, setComparing] = useState(false);
   const [input, setInput] = useState("");
@@ -127,9 +127,9 @@ function TaskWorktreesForm({
     // Capture the connection and repository with the displayed target before accepting a name.
     const load = async () => {
       if (project.host !== null) {
-        const [origin] = await shell.projects.worktreeSetup(project.id, project.path, project.host);
+        const reviewed = await shell.projects.worktreeSetup(project.id, project.path, project.host);
         if (!active) return [];
-        setRemoteOrigin(origin);
+        setRemoteSetup(reviewed);
       }
       return shell.projects.taskWorktrees(project.id);
     };
@@ -166,6 +166,7 @@ function TaskWorktreesForm({
             plan.name,
             [plan.origin, plan.commands],
             plan.linear,
+            ...(project.host === null ? [] : [project.host]),
           )
         : ([
             await shell.projects.createWorktree(
@@ -208,14 +209,18 @@ function TaskWorktreesForm({
       origin: "",
     };
     try {
-      if (project.host !== null) {
-        if (remoteOrigin === undefined) return;
-        await create({ ...plan, origin: remoteOrigin }, false);
-        return;
-      }
-      const [origin, commands] = githubSelection
-        ? await shell.projects.worktreeSetup(plan.id, plan.path, undefined, githubSelection.source)
-        : await shell.projects.worktreeSetup(plan.id, plan.path);
+      if (project.host !== null && !remoteSetup) return;
+      const [origin, commands] =
+        project.host !== null && remoteSetup
+          ? remoteSetup
+          : githubSelection
+            ? await shell.projects.worktreeSetup(
+                plan.id,
+                plan.path,
+                undefined,
+                githubSelection.source,
+              )
+            : await shell.projects.worktreeSetup(plan.id, plan.path);
       if (githubSelection && origin !== githubSelection.source) {
         throw new Error(
           "The issue?s source checkout changed. List the issues and select it again.",
@@ -226,7 +231,7 @@ function TaskWorktreesForm({
         if (stillSelected(plan.id, plan.path))
           setSetupPlan({
             ...plan,
-            readError: "The local Git configuration contains an invalid setup declaration.",
+            readError: "The Git configuration contains an invalid setup declaration.",
           });
         return;
       }
@@ -356,7 +361,7 @@ function TaskWorktreesForm({
           <code className="break-all">
             {setupPlan.path}-task-{setupPlan.name}
           </code>{" "}
-          on This computer.
+          on {hostLabel}.
         </p>
         {setupPlan.githubUrl && (
           <p>

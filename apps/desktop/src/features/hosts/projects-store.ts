@@ -211,6 +211,7 @@ export class ProjectsStore {
     name: string,
     reviewed: [string, string[][]],
     linearProject?: string,
+    expectedHost?: string,
   ) {
     return this.#needClient().createWorktreeWithSetup(
       id,
@@ -218,6 +219,7 @@ export class ProjectsStore {
       name,
       reviewed,
       linearProject,
+      ...(expectedHost === undefined ? [] : [expectedHost]),
     );
   }
 

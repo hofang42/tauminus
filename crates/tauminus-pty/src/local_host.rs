@@ -198,7 +198,7 @@ struct LocalBoundExec {
 }
 
 impl BoundHostExec for LocalBoundExec {
-    fn run_local_setup(
+    fn run_worktree_setup(
         &self,
         request: ExecRequest,
         directory: String,
@@ -1641,7 +1641,7 @@ mod tests {
         let wait = Arc::clone(&proceed);
         let setup = tokio::spawn(async move {
             lease
-                .run_local_setup(
+                .run_worktree_setup(
                     run(&["/bin/sh", "-c", "exit 0"]),
                     path,
                     identity,
@@ -1691,7 +1691,7 @@ mod tests {
             });
             let command = "while test ! -f released; do sleep 0.01; done; sleep 30 </dev/null >/dev/null 2>&1 & echo $! > child.pid; exit \"$1\"";
             let output = lease
-                .run_local_setup(
+                .run_worktree_setup(
                     ExecRequest::new(vec![
                         "/bin/sh".into(),
                         "-c".into(),

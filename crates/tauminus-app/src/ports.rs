@@ -3144,8 +3144,8 @@ pub enum ExecError {
     Cancelled,
 }
 
-/// Recheck the durable project once a local process slot is free. The returned
-/// guard is held only until the operating system starts the child in its pinned directory.
+/// Recheck the durable project at launch admission. Keep its guard until the native child
+/// starts or the authenticated SSH channel queues the command.
 pub type LocalSetupDispatch =
     Box<dyn FnOnce() -> BoxFuture<'static, Result<StoreLock, ExecError>> + Send>;
 
@@ -3156,9 +3156,9 @@ pub trait BoundHostExec: Send + Sync + 'static {
         None
     }
 
-    /// Run a user-approved setup command inside the identified local directory.
-    /// Adapters without a pinned local working directory cannot dispatch it.
-    fn run_local_setup(
+    /// Run an approved setup command inside the identified checkout on this binding.
+    /// Adapters without a pinned working directory cannot dispatch it.
+    fn run_worktree_setup(
         &self,
         _request: ExecRequest,
         _directory: String,
@@ -3167,7 +3167,7 @@ pub trait BoundHostExec: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
         Box::pin(async {
             Err(ExecError::Unreachable(
-                "Local worktree setup is unavailable.".into(),
+                "Worktree setup is unavailable on this host.".into(),
             ))
         })
     }

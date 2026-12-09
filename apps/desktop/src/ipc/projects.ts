@@ -102,6 +102,7 @@ export interface ProjectsClient {
     name: string,
     reviewed: [string, string[][]],
     linearProject?: string,
+    expectedHost?: string,
   ): Promise<[TaskWorktreeView, string | null]>;
   createWorktree(
     id: string,
@@ -191,7 +192,7 @@ export const tauriProjects: ProjectsClient = {
     unwrap(
       commands.projectWorktreeSetup(id, expectedPath, expectedHost ?? null, githubSource ?? null),
     ),
-  createWorktreeWithSetup: (id, expectedPath, name, reviewed, linearProject) =>
+  createWorktreeWithSetup: (id, expectedPath, name, reviewed, linearProject, expectedHost) =>
     unwrap(
       commands.projectCreateWorktreeWithSetup(
         id,
@@ -199,6 +200,7 @@ export const tauriProjects: ProjectsClient = {
         name,
         linearProject ?? null,
         reviewed,
+        expectedHost ?? null,
       ),
     ),
   createWorktree: (id, expectedPath, name, linearProject, reviewedOrigin, expectedHost) =>
