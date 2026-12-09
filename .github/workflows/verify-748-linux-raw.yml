@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 75
     env:
       BASE: e0ad28245ce78c76976b4d9dc8c47904ea5809de
-      CANDIDATE: 1b1c21cf3d0e4e71b053454b6912f78804a99286
+      CANDIDATE: 591e37bb9a83ad4b052363a3d9e83ab9155e5441
       CARGO_BUILD_JOBS: "3"
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -24,7 +24,7 @@ jobs:
       - name: Prepare native fixtures
         run: |
           set -euo pipefail
-          git fetch --depth=3 origin refs/heads/verify/source-748-raw-close
+          git fetch --depth=4 origin refs/heads/verify/source-748-raw-close
           test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
           git merge-base --is-ancestor "$BASE" "$CANDIDATE"
           git worktree add --detach product "$CANDIDATE"
@@ -74,13 +74,13 @@ jobs:
         working-directory: product
         run: |
           set -euo pipefail
-          cargo clippy --locked -p tauminus-desktop --lib --message-format=json > ../evidence/clippy.jsonl
+          cargo clippy --locked -p tauminus-desktop --all-targets --message-format=json > ../evidence/clippy.jsonl
           python3 - <<'PY'
           import json
           findings = []
           for line in open("../evidence/clippy.jsonl"):
               message = json.loads(line).get("message", {})
-              if message.get("level") in ("warning", "error") and any(s["is_primary"] and s["file_name"].endswith(("/agents/chat.rs","/agents/chat/peer.rs")) for s in message.get("spans", [])):
+              if message.get("level") in ("warning", "error") and any(s["is_primary"] and s["file_name"].endswith(("/agents/chat.rs","/agents/chat/peer.rs","/agents/chat/tests.rs","/agents/chat/tests/restart.rs")) for s in message.get("spans", [])):
                   findings.append(message["rendered"])
           for finding in findings: print(finding)
           print(f"chat.rs and peer.rs diagnostics: {len(findings)}")
