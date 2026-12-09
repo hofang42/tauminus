@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-598-c66691c035c9ad3c8d7e2254fe11bcb01157f4d0
+  group: verify-598-d3b9166ed7dbb7181a84f5bca8c7abf2d13414e0
   cancel-in-progress: false
 jobs:
   linux:
@@ -20,11 +20,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: c66691c035c9ad3c8d7e2254fe11bcb01157f4d0
+          ref: d3b9166ed7dbb7181a84f5bca8c7abf2d13414e0
           persist-credentials: false
       - name: Verify immutable source
         run: |
-          test "$(git rev-parse HEAD)" = "c66691c035c9ad3c8d7e2254fe11bcb01157f4d0"
+          test "$(git rev-parse HEAD)" = "d3b9166ed7dbb7181a84f5bca8c7abf2d13414e0"
           test -z "$(git status --porcelain)"
           git show -s --format='%H %P %s'
           df -h .
@@ -63,6 +63,8 @@ jobs:
             grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/598-case.log"
           }
           run_one xtask app_rand_may_sample_in_memory_but_must_get_os_entropy_from_an_adapter
+          run_one tauminus-agents a_genuine_osc_7501_report_with_no_prompt_still_sets_the_status --test fixtures
+          grep -Fxq 'test a_genuine_osc_7501_report_with_no_prompt_still_sets_the_status ... ok' "$RUNNER_TEMP/598-case.log"
           run_one tauminus-pty download_stage_releases_only_the_name_it_still_owns --lib
           run_one tauminus-pty replacement_queue_reports_which_bytes_reached_the_destination --lib
           run_one tauminus-pty cleanup_does_not_identify_an_occupied_recovery_path_as_the_original --lib
@@ -205,7 +207,7 @@ jobs:
           DESKTOP_CLIPPY: ${{ steps.desktop_clippy.outcome }}
           CI: ${{ steps.ci.outcome }}
         run: |
-          echo "Source c66691c035c9ad3c8d7e2254fe11bcb01157f4d0, deps=$DEPS, web_setup=$WEB, focused=$FOCUSED, desktop=$DESKTOP, unix_files=$UNIX_FILES, xtask_tests=$XTASK_TESTS, scoped_clippy=$SCOPED, desktop_clippy=$DESKTOP_CLIPPY, cargo_xtask_ci=$CI"
+          echo "Source d3b9166ed7dbb7181a84f5bca8c7abf2d13414e0, deps=$DEPS, web_setup=$WEB, focused=$FOCUSED, desktop=$DESKTOP, unix_files=$UNIX_FILES, xtask_tests=$XTASK_TESTS, scoped_clippy=$SCOPED, desktop_clippy=$DESKTOP_CLIPPY, cargo_xtask_ci=$CI"
           test "$DEPS" = success && test "$WEB" = success && test "$FOCUSED" = success && test "$DESKTOP" = success && test "$UNIX_FILES" = success && test "$XTASK_TESTS" = success && test "$SCOPED" = success && test "$DESKTOP_CLIPPY" = success && test "$CI" = success
 
   web:
@@ -215,10 +217,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: c66691c035c9ad3c8d7e2254fe11bcb01157f4d0
+          ref: d3b9166ed7dbb7181a84f5bca8c7abf2d13414e0
           persist-credentials: false
       - name: Check immutable web source
-        run: test "$(git rev-parse HEAD)" = "c66691c035c9ad3c8d7e2254fe11bcb01157f4d0" && test -z "$(git status --porcelain)"
+        run: test "$(git rev-parse HEAD)" = "d3b9166ed7dbb7181a84f5bca8c7abf2d13414e0" && test -z "$(git status --porcelain)"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
