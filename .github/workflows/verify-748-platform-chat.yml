@@ -9,14 +9,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       BASE: d9842078c3b3fcce9bb8d8f3cc92c62bd29ebef1
-      HEAD: b6b968f860361ef7fbcd6ec0ae42e4dccbec4a45
+      HEAD: e0ad28245ce78c76976b4d9dc8c47904ea5809de
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -39,8 +39,7 @@ jobs:
           rustc -vV
           cargo clippy --version
           cargo xtask deps
-      - name: Check the candidate with warnings denied on macOS
-        if: runner.os == 'macOS'
+      - name: Check the candidate with warnings denied
         id: strict
         continue-on-error: true
         working-directory: product
@@ -48,5 +47,4 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo clippy -p tauminus-desktop --all-targets --locked -- -D warnings
       - name: Compare native desktop diagnostics against the merge base
-        if: runner.os == 'Windows' || steps.strict.outcome == 'failure'
         run: python .github/chat-platform-diagnostics.py
