@@ -39,6 +39,7 @@ pub struct GceSettings {
 }
 
 const FIELDS: &str = "--format=json(id,name,selfLink,zone,labels,networkInterfaces,machineType,scheduling,serviceAccounts,disks,metadata)";
+pub const UNKNOWN_ORIGIN: &str = "This device has no recorded original instance ID. Verify the ID against the original launch records in Compute Engine before cleanup.";
 pub const UNVERIFIED: &str = "The effective Google Cloud launch settings could not be verified. Review this VM in Compute Engine for manual cleanup.";
 const MANAGED: &str = "worktree-v1";
 const BOOTSTRAP: &str = include_str!("gce-bootstrap.sh");
@@ -265,8 +266,17 @@ fn rejected_create(stderr: &[u8]) -> bool {
     let quota = detail
         .strip_prefix("Quota '")
         .and_then(|message| message.split_once("' exceeded."));
-    detail.starts_with("Required 'compute.instances.create' permission for ")
-        || detail.starts_with("Permission 'compute.instances.create' denied on resource")
+    let permission = detail
+        .strip_prefix("Required '")
+        .and_then(|s| s.split_once("' permission for "))
+        .or_else(|| {
+            detail
+                .strip_prefix("Permission '")
+                .and_then(|s| s.split_once("' denied on resource"))
+        });
+    matches!(permission, Some(("compute.instances.create" | "compute.instances.setMetadata" |
+        "compute.instances.setLabels" | "compute.subnetworks.use" | "compute.subnetworks.useExternalIp" |
+        "compute.disks.create" | "compute.images.useReadOnly", resource)) if !resource.trim().is_empty())
         || matches!(
             quota,
             Some((
@@ -334,6 +344,7 @@ impl Clis {
                 &row["zone"],
                 &row["selfLink"],
                 &row["machineType"],
+                &row["disks"][0]["source"],
                 &row["networkInterfaces"][0]["subnetwork"],
             ]
             .into_iter()
@@ -387,6 +398,100 @@ impl Clis {
         // Other rows may carry a fully verified textual project ID.
         let incomplete = !run.error.is_empty() || number.is_err();
         Ok((json, incomplete, number.unwrap_or_default()))
+    }
+
+    // AttachedDisk identifies a disk, not the image it was created from. Follow
+    // the exact attachment and confirm the public image family and immutable ID.
+    async fn gce_boot_image(
+        &self,
+        scope: &GceScope,
+        number: Option<&str>,
+        row: &Value,
+    ) -> Result<(), String> {
+        let disk_ref = &row["disks"][0]["source"];
+        let prefix = format!("zones/{}/disks/", scope.zone);
+        let disk = scoped_resource(disk_ref, &scope.project, number)
+            .and_then(|p| p.strip_prefix(&prefix))
+            .filter(|n| name(n))
+            .ok_or(UNVERIFIED)?;
+        let program = self.find(&GCLOUD)?;
+        let disk_reply = self
+            .command(
+                &GCLOUD,
+                &program,
+                &[
+                    "compute",
+                    "disks",
+                    "describe",
+                    disk,
+                    "--zone",
+                    &scope.zone,
+                    "--project",
+                    &scope.project,
+                    "--format=json(selfLink,sourceImage,sourceImageId,users)",
+                    "--quiet",
+                ],
+            )
+            .await?;
+        if !disk_reply.status.success() {
+            return Err(UNVERIFIED.into());
+        }
+        let disk_row: Value = serde_json::from_slice(&disk_reply.stdout).map_err(|_| UNVERIFIED)?;
+        let own_path =
+            scoped_resource(&row["selfLink"], &scope.project, number).ok_or(UNVERIFIED)?;
+        if scoped_resource(&disk_row["selfLink"], &scope.project, number)
+            != Some(format!("{prefix}{disk}").as_str())
+            || !disk_row["users"].as_array().is_some_and(|users| {
+                users
+                    .iter()
+                    .any(|u| scoped_resource(u, &scope.project, number) == Some(own_path))
+            })
+        {
+            return Err(UNVERIFIED.into());
+        }
+        let (source_project, image_path) =
+            project_resource(&disk_row["sourceImage"]).ok_or(UNVERIFIED)?;
+        let image = image_path
+            .strip_prefix("global/images/")
+            .filter(|n| name(n))
+            .ok_or(UNVERIFIED)?;
+        let image_id = disk_row["sourceImageId"]
+            .as_str()
+            .filter(|id| {
+                id.parse::<u64>()
+                    .is_ok_and(|n| n != 0 && n.to_string() == *id)
+            })
+            .ok_or(UNVERIFIED)?;
+        if source_project != "debian-cloud" {
+            return Err(UNVERIFIED.into());
+        }
+        let image_reply = self
+            .command(
+                &GCLOUD,
+                &program,
+                &[
+                    "compute",
+                    "images",
+                    "describe",
+                    image,
+                    "--project",
+                    "debian-cloud",
+                    "--format=json(selfLink,id,family)",
+                    "--quiet",
+                ],
+            )
+            .await?;
+        if !image_reply.status.success() {
+            return Err(UNVERIFIED.into());
+        }
+        let actual: Value = serde_json::from_slice(&image_reply.stdout).map_err(|_| UNVERIFIED)?;
+        if project_resource(&actual["selfLink"]) != Some((source_project, image_path))
+            || actual["id"].as_str() != Some(image_id)
+            || actual["family"] != "debian-12"
+        {
+            return Err(UNVERIFIED.into());
+        }
+        Ok(())
     }
 
     pub async fn gce_create(&self, launch: &GceLaunch) -> Result<GceMachine, CreateError> {
@@ -479,6 +584,9 @@ impl Clis {
         }) {
             return Err(Uncertain(UNVERIFIED.into()));
         }
+        self.gce_boot_image(&found.scope, number.as_deref(), row)
+            .await
+            .map_err(Uncertain)?;
         Ok(found)
     }
 
@@ -604,6 +712,8 @@ impl Clis {
         {
             return Err(UNVERIFIED.into());
         }
+        self.gce_boot_image(&actual.scope, number.as_deref(), &row)
+            .await?;
         Ok(actual)
     }
 

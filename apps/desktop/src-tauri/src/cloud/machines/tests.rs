@@ -689,7 +689,7 @@ async fn google_confirmation_and_project_quota_survive_a_restart_and_zone_change
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_lost_google_create_response_recovers_the_owned_vm_without_a_second_paid_request() {
+async fn only_a_google_create_receipt_establishes_identity_and_the_approved_boot_image() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = Scratch::new();
     std::fs::create_dir_all(&dir.0).unwrap();
@@ -699,6 +699,10 @@ async fn a_lost_google_create_response_recovers_the_owned_vm_without_a_second_pa
         r#"#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+case "$2" in
+  disks) [ "$3" = describe ] && [ "$4" = boot-disk ] || exit 3; cat disk; exit 0 ;;
+  images) [ "$3" = describe ] && [ "$4" = debian-12-bookworm-v1 ] || exit 3; cat image; exit 0 ;;
+esac
 case "$3" in
   list) cat inventory ;;
   describe) cat instance ;;
@@ -711,11 +715,21 @@ case "$3" in
     done
     if [ -f deny ]; then
       echo "ERROR: (gcloud.compute.instances.create) Could not fetch resource:" >&2
-      echo " - Required 'compute.instances.create' permission for the requested project" >&2
+      echo " - Required 'compute.subnetworks.use' permission for the selected subnet" >&2
       exit 1
     fi
     echo create >> writes
-    printf 'interrupted receipt' ;;
+    if [ -f success-template ]; then
+      token=$(sed -n 's/.*tauminus-launch=\([^,]*\).*/\1/p' labels)
+      epoch=$(sed -n 's/.*tauminus-expiry=\([0-9]*\).*/\1/p' labels)
+      end=$(cat expiry)
+      sed -e "s/@TOKEN@/$token/g" -e "s/@EPOCH@/$epoch/g" -e "s/@END@/$end/g" success-template > instance
+      sed "s/@TOKEN@/$token/g" disk-template > disk
+      printf '[%s]' "$(cat instance)" > inventory
+      cat inventory
+    else
+      printf 'interrupted receipt'
+    fi ;;
   *) exit 3 ;;
 esac
 "#,
@@ -766,10 +780,18 @@ esac
     let row = serde_json::json!({"id":"123456", "name":name, "zone":zone,
         "selfLink":format!("{zone}/instances/{name}"), "labels":fields,
         "scheduling":{"terminationTime":expiry,"instanceTerminationAction":"DELETE"},
-        "disks":[{"boot":true,"autoDelete":true}], "serviceAccounts":[],
+        "disks":[{"boot":true,"autoDelete":true,"source":format!("{zone}/disks/boot-disk")}], "serviceAccounts":[],
         "metadata":{"items":[{"key":"enable-oslogin","value":"TRUE"}]},
         "machineType":format!("{zone}/machineTypes/e2-micro"),
         "networkInterfaces":[{"subnetwork":subnet,"accessConfigs":[{"natIP":"192.0.2.9"}]}]});
+    let image = "https://www.googleapis.com/compute/v1/projects/debian-cloud/global/images/debian-12-bookworm-v1";
+    let disk = serde_json::json!({"selfLink":row["disks"][0]["source"],"users":[row["selfLink"]],"sourceImage":image,"sourceImageId":"832"});
+    std::fs::write(dir.0.join("disk"), disk.to_string()).unwrap();
+    std::fs::write(
+        dir.0.join("image"),
+        serde_json::json!({"selfLink":image,"id":"832","family":"debian-12"}).to_string(),
+    )
+    .unwrap();
     let publish = |vm: &serde_json::Value| {
         std::fs::write(dir.0.join("instance"), serde_json::to_vec(vm).unwrap()).unwrap();
         std::fs::write(dir.0.join("inventory"), serde_json::to_vec(&[vm]).unwrap()).unwrap();
@@ -839,7 +861,65 @@ esac
         .await
         .unwrap_err();
     assert!(cleanup.message.contains("no recorded original instance ID"));
+    // Both the first ID seen after a lost acknowledgement and all mutable
+    // labels could belong to a replacement. Neither records the launch ID.
+    assert!(start().create(&request, folder).await.is_err());
+    assert!(prepare_ssh(&start(), &pending).await.is_err());
+    assert!(
+        start().list(&request.scope).await.unwrap().machines[0]
+            .original_instance_id
+            .is_none()
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("writes")).unwrap(),
+        "create\n"
+    );
+
+    // In a separate ledger the actual create command now returns a receipt.
+    // Exercise the same instance settings with this authoritative ID.
+    std::fs::write(dir.0.join("inventory"), "[]").unwrap();
+    let template = row
+        .to_string()
+        .replace(token, "@TOKEN@")
+        .replace(&expiry, "@END@")
+        .replace(fields["tauminus-expiry"], "@EPOCH@");
+    std::fs::write(dir.0.join("success-template"), template).unwrap();
+    std::fs::write(
+        dir.0.join("disk-template"),
+        disk.to_string().replace(token, "@TOKEN@"),
+    )
+    .unwrap();
+    let confirmed_ledger = dir.0.join("confirmed-ledger");
+    let start = || {
+        Machines::new(
+            confirmed_ledger.clone(),
+            Clis::in_dirs(vec![dir.0.clone()], std::time::Duration::from_secs(5)),
+        )
+    };
     let recovered = start().create(&request, folder).await.unwrap();
+    let token = recovered.client_token.as_str();
+    let name = format!("tauminus-{token}");
+    let row: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.0.join("instance")).unwrap()).unwrap();
+    let original_disk = std::fs::read(dir.0.join("disk")).unwrap();
+    let mut replacement_disk: serde_json::Value = serde_json::from_slice(&original_disk).unwrap();
+    replacement_disk["sourceImage"] = serde_json::json!(
+        "https://www.googleapis.com/compute/v1/projects/other-project/global/images/unapproved"
+    );
+    std::fs::write(dir.0.join("disk"), replacement_disk.to_string()).unwrap();
+    assert!(start().create(&request, folder).await.is_err());
+    let broken = start()
+        .list(&request.scope)
+        .await
+        .unwrap()
+        .machines
+        .pop()
+        .unwrap();
+    assert_eq!(broken.original_instance_id.as_deref(), Some("123456"));
+    assert_eq!(broken.instance_id, "123456");
+    assert!(broken.cleanup_reason.is_some());
+    assert!(prepare_ssh(&start(), &broken).await.is_err());
+    std::fs::write(dir.0.join("disk"), original_disk).unwrap();
     assert_eq!(recovered.instance_id, "123456");
     assert_eq!(recovered.client_token, token);
     assert_eq!(recovered.checkout.as_deref(), Some("/work/task"));
@@ -901,6 +981,6 @@ esac
     assert!(start().create(&request, folder).await.is_err());
     assert_eq!(
         std::fs::read_to_string(dir.0.join("writes")).unwrap(),
-        "create\n"
+        "create\ncreate\n"
     );
 }

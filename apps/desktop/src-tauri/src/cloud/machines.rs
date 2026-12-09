@@ -138,6 +138,19 @@ impl Machines {
                 Err(_) => result.incomplete = true,
             }
         }
+        drop(book);
+        // Only locally acknowledged Google launches can enable SSH. Verify their
+        // boot disks without issuing extra CLI calls for unrelated inventory.
+        for view in &mut result.machines {
+            if matches!(view.scope, CloudMachineScope::Google(_))
+                && view.cleanup_reason.is_none()
+                && self.current(view).await.is_err()
+            {
+                view.cleanup_reason = Some(tauminus_cloud::gce::UNVERIFIED.into());
+                view.project_id = None;
+                view.checkout = None;
+            }
+        }
         Ok(result)
     }
 
@@ -197,6 +210,11 @@ impl Machines {
             }
             let verified;
             let existing = if matches!(existing.scope, CloudMachineScope::Google(_)) {
+                if book.original_id(&existing.scope, &existing.client_token)
+                    != Some(existing.instance_id.as_str())
+                {
+                    return Err(failed(tauminus_cloud::gce::UNKNOWN_ORIGIN));
+                }
                 verified = self.verified(existing).await.map_err(failed)?;
                 &verified
             } else {
@@ -223,7 +241,7 @@ impl Machines {
             }
             Err(CreateError::Uncertain(reason)) => return Err(failed(reason)),
         };
-        book.observed(&machine, now()?)?;
+        book.acknowledged(&machine, now()?)?;
         book.view(&machine)
     }
 }

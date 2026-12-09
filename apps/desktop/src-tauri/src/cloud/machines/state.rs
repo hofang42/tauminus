@@ -28,6 +28,9 @@ pub(super) struct Reservation {
     expiry: u32,
     #[serde(default)]
     instance_id: Option<String>,
+    // Older Google records may contain only an ID learned from inventory.
+    #[serde(default)]
+    google_create_confirmed: bool,
     #[serde(default)]
     observed_at: u32,
 }
@@ -141,7 +144,9 @@ impl Book {
         self.ledger
             .reservations
             .iter()
-            .find(|r| r.token == token && r.ask.scope.same_location(scope))?
+            .find(|r| {
+                r.google_create_confirmed && r.token == token && r.ask.scope.same_location(scope)
+            })?
             .instance_id
             .as_deref()
     }
@@ -157,6 +162,10 @@ impl Book {
             if matches!(m.scope, CloudMachineScope::Google(_))
                 && r.ask.scope.same_location(&m.scope)
             {
+                if !r.google_create_confirmed {
+                    view.cleanup_reason = Some(tauminus_cloud::gce::UNKNOWN_ORIGIN.into());
+                    return Ok(view);
+                }
                 view.original_instance_id.clone_from(&r.instance_id);
             }
             if r.matches(m) {
@@ -174,8 +183,8 @@ impl Book {
                 };
                 view.cleanup_reason = Some(reason.into());
             }
-        } else if matches!(m.scope, CloudMachineScope::Google(_)) && m.gce_settings.is_none() {
-            view.cleanup_reason = Some(tauminus_cloud::gce::UNVERIFIED.into());
+        } else if matches!(m.scope, CloudMachineScope::Google(_)) {
+            view.cleanup_reason = Some(tauminus_cloud::gce::UNKNOWN_ORIGIN.into());
         }
         Ok(view)
     }
@@ -352,6 +361,7 @@ impl Book {
             token: format!("{:032x}", rand::random::<u128>()),
             expiry,
             instance_id: None,
+            google_create_confirmed: false,
             observed_at: 0,
         };
         let launch = entry.launch();
@@ -369,7 +379,15 @@ impl Book {
         Ok((launch, true))
     }
 
+    pub(super) fn acknowledged(&mut self, m: &Receipt, at: u32) -> Result<(), CommandError> {
+        self.record(m, at, true)
+    }
+
     pub(super) fn observed(&mut self, m: &Receipt, at: u32) -> Result<(), CommandError> {
+        self.record(m, at, false)
+    }
+
+    fn record(&mut self, m: &Receipt, at: u32, create_receipt: bool) -> Result<(), CommandError> {
         let Some(r) = self
             .ledger
             .reservations
@@ -388,6 +406,8 @@ impl Book {
             }));
         }
         r.instance_id = Some(m.instance_id.clone());
+        r.google_create_confirmed |=
+            create_receipt && matches!(m.scope, CloudMachineScope::Google(_));
         r.observed_at = r.observed_at.max(at);
         self.save()
     }

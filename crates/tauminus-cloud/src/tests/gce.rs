@@ -41,7 +41,7 @@ fn row(request: &GceLaunch) -> Value {
     json!({"zone":zone, "name":name, "id":"904281", "selfLink":format!("{zone}/instances/{name}"),
         "machineType":format!("{zone}/machineTypes/{}", request.machine_type),
         "scheduling":{"terminationTime":end,"instanceTerminationAction":"DELETE"},
-        "disks":[{"boot":true,"autoDelete":true}], "serviceAccounts":[],
+        "disks":[{"boot":true,"autoDelete":true,"source":format!("{zone}/disks/boot-disk")}], "serviceAccounts":[],
         "metadata":{"items":[{"key":"enable-oslogin","value":"TRUE"}]},
         "labels":{"tauminus-owner":"worktree-v1", "tauminus-worktree":request.worktree, "tauminus-launch":request.client_token,
             "tauminus-expiry":request.expires_at.to_string()},
@@ -55,6 +55,17 @@ fn put(dir: &Dir, filename: &str, value: &Value) {
 
 fn fixture(dir: &Dir, r: &GceLaunch) {
     let instance = row(r);
+    let image = "https://www.googleapis.com/compute/v1/projects/debian-cloud/global/images/debian-12-bookworm-v1";
+    put(
+        dir,
+        "disk",
+        &json!({"selfLink": instance["disks"][0]["source"],"sourceImage":image,"sourceImageId":"832","users":[instance["selfLink"]]}),
+    );
+    put(
+        dir,
+        "image",
+        &json!({"selfLink":image,"id":"832","family":"debian-12"}),
+    );
     put(dir, "instance", &instance);
     put(dir, "listed", &json!([instance]));
     put(dir, "created", &json!([instance]));
@@ -72,6 +83,14 @@ if [ "$1" = projects ]; then
   [ "$2" = describe ] && [ "$3" = example-project ] || exit 3
   echo '{"projectId":"example-project","projectNumber":"987654321"}'
   exit 0
+fi
+if [ "$1" = compute ] && [ "$2" = disks ]; then
+  [ "$3" = describe ] && [ "$4" = boot-disk ] || exit 3
+  cat disk; exit 0
+fi
+if [ "$1" = compute ] && [ "$2" = images ]; then
+  [ "$3" = describe ] && [ "$4" = debian-12-bookworm-v1 ] || exit 3
+  cat image; exit 0
 fi
 [ "$1" = compute ] && [ "$2" = instances ] || exit 3
 action=$3
@@ -119,7 +138,11 @@ async fn google_launch_inventory_and_serial_pin_use_the_approved_terms_and_final
     );
     let log = dir.log("gcloud");
     for line in log.lines() {
-        assert!(line.contains("--project|example-project|--quiet|"));
+        if line.contains("images|describe|") {
+            assert!(line.contains("--project|debian-cloud|"));
+            continue;
+        }
+        assert!(line.contains("--project|example-project|"));
         if !line.contains("instances|list|") {
             assert!(line.contains("--zone|us-central1-a|"));
         }
@@ -165,6 +188,14 @@ async fn changed_google_receipts_and_damaged_inventory_fail_closed() {
     assert_eq!(dir.log("gcloud"), "");
     request.subnet = "default".into();
     let expected = clis.gce_create(&request).await.unwrap();
+    let original_disk = std::fs::read(dir.0.join("disk")).unwrap();
+    let mut changed_disk: Value = serde_json::from_slice(&original_disk).unwrap();
+    changed_disk["sourceImageId"] = json!("833");
+    put(&dir, "disk", &changed_disk);
+    assert!(clis.gce_machine(&expected).await.is_err());
+    assert!(clis.gce_host_key(&expected).await.is_err());
+    assert!(!dir.log("gcloud").contains("get-serial-port-output"));
+    std::fs::write(dir.0.join("disk"), original_disk).unwrap();
     let mut unscheduled = row(&request);
     unscheduled["scheduling"]["terminationTime"] = Value::Null;
     put(&dir, "created", &json!([unscheduled]));
@@ -282,6 +313,14 @@ exit 1"#,
     for (detail, definitive) in [
         (
             "Could not fetch resource:\n - Required 'compute.instances.create' permission for the requested project",
+            true,
+        ),
+        (
+            "Could not fetch resource:\n - Required 'compute.subnetworks.use' permission for the selected subnet",
+            true,
+        ),
+        (
+            "HTTPError 403: Permission 'compute.instances.setMetadata' denied on resource 'project'",
             true,
         ),
         (
