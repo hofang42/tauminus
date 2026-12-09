@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Verify GitHub issue worktree provenance
+on:
+  push:
+    branches: [verify/773-github-issue-source]
+permissions:
+  contents: read
+jobs:
+  receiver:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: e26215d254c5c0b0f9e911632373f61f81137e9b
+          persist-credentials: false
+      - name: Install Linux dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = 'e26215d254c5c0b0f9e911632373f61f81137e9b'
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libudev-dev libssl-dev zlib1g-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth
+          mkdir -p apps/desktop/dist
+      - name: Exercise issue listing, review and checkout creation
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p tauminus-app issue_page_excludes_pull_requests_and_uses_the_selected_repository | tee "$RUNNER_TEMP/unit.log"
+          grep -F 'issue_page_excludes_pull_requests_and_uses_the_selected_repository ... ok' "$RUNNER_TEMP/unit.log"
+          xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- github_issue_selection_keeps_its_repository_and_checkout_through_creation project_worktree_setup export_typescript_bindings | tee "$RUNNER_TEMP/desktop.log"
+          grep -F 'github_issue_selection_keeps_its_repository_and_checkout_through_creation ... ok' "$RUNNER_TEMP/desktop.log"
+          grep -F 'export_typescript_bindings ... ok' "$RUNNER_TEMP/desktop.log"
+          grep -F 'project_worktree_setup_runs_only_the_reviewed_commands_in_the_new_checkout ... ok' "$RUNNER_TEMP/desktop.log"
+          git diff --exit-code -- apps/desktop/src/ipc/bindings.ts
