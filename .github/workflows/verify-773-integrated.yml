@@ -1,0 +1,86 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Verify integrated task worktrees
+
+on:
+  push:
+    branches: [verify/773-selected-launch-87c26e606751]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-fresh
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_TERM_COLOR: never
+      RUSTFLAGS: -D warnings
+    steps:
+      - name: Check out the task-loop integration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 87c26e606751b7bbca0c29c026ec8b3310d19259
+          persist-credentials: false
+
+      - name: Verify the source and prepare an empty Cargo target
+        run: |
+          test "$(git rev-parse HEAD)" = '87c26e606751b7bbca0c29c026ec8b3310d19259'
+          test ! -e "$CARGO_TARGET_DIR"
+          mkdir "$CARGO_TARGET_DIR"
+          mkdir -p apps/desktop/dist
+          sudo apt-get update
+          sudo apt-get install -y openssh-server libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev \
+            libayatana-appindicator3-dev librsvg2-dev zlib1g-dev xvfb xauth
+          sudo mkdir -p /run/sshd
+          test -x /usr/sbin/sshd
+          rustup show active-toolchain || rustup toolchain install
+          rustc -V | grep -E '^rustc 1\.99\.1 '
+
+      - name: Install the test receipt check
+        id: setup
+        run: |
+          cat > "$RUNNER_TEMP/native-test" <<'SCRIPT'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          package=$1
+          expected=$2
+          filter=${3:-$expected}
+          log=$(mktemp)
+          xvfb-run -a cargo test --locked -p "$package" --lib "$filter" -- --color never | tee "$log"
+          grep -Fx "test $expected ... ok" "$log"
+          SCRIPT
+          chmod +x "$RUNNER_TEMP/native-test"
+
+      - name: Rust formatting
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: cargo fmt --all --check
+
+      - name: Run native task and replay regressions
+        run: |
+          set -euo pipefail
+          cargo test --locked -p tauminus-app --lib -- recording::tests review_feedback | tee "$RUNNER_TEMP/app.log"
+          cargo test --locked -p tauminus-agents --lib -- journal::tests | tee "$RUNNER_TEMP/journal.log"
+          cargo test --locked -p tauminus-pty --lib -- setup worktree_move_holds_the_checkout_locks_until_its_child_exits | tee "$RUNNER_TEMP/pty.log"
+          xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- selected_task_agent the_foreground_command_uses_the_supervised_policy_for_the_host_family project_worktree_setup project_task_worktree_removal project_task_worktree_creates project_task_changes project_task_port_observes saved_project_ownership_orders_task_checkout task_feedback_verifies linear_picker task_diff command_lists_agree export_typescript_bindings main_webview_cannot_invoke only_the_attached_launch | tee "$RUNNER_TEMP/desktop.log"
+          grep -F 'only_the_recorded_launch_receives_durable_decisions_and_observed_tools ... ok' "$RUNNER_TEMP/app.log"
+          grep -F 'a_stream_becomes_evidence_with_the_position_after_each_line ... ok' "$RUNNER_TEMP/journal.log"
+          grep -F 'worktree_move_holds_the_checkout_locks_until_its_child_exits ... ok' "$RUNNER_TEMP/pty.log"
+          for test in selected_task_agent_runs_once_in_the_registered_checkout_and_refuses_a_replacement project_task_changes_read_the_selected_checkout_and_reject_its_replacement project_task_port_observes_a_real_loopback_conflict_for_the_selected_checkout project_worktree_setup_runs_only_the_reviewed_commands_in_the_new_checkout project_worktree_setup_ignores_another_repositories_git_environment project_task_worktree_removal_leaves_a_switched_branch_at_its_original_path task_feedback_verifies_checkout_project_and_pull_request_head only_the_attached_launch_and_current_journal_reach_the_sealed_recording command_lists_agree export_typescript_bindings; do
+            grep -F "$test ... ok" "$RUNNER_TEMP/desktop.log"
+          done
+          git diff --exit-code -- apps/desktop/src/ipc/bindings.ts
+
+      - name: Verify saved-host worktree identity with real OpenSSH
+        run: |
+          set -euo pipefail
+          cargo test --locked -p tauminus-ssh --test openssh saved_host_task_worktree_requires_the_reviewed_connection_and_repository -- --nocapture | tee "$RUNNER_TEMP/ssh.log"
+          grep -F 'saved_host_task_worktree_requires_the_reviewed_connection_and_repository ... ok' "$RUNNER_TEMP/ssh.log"
