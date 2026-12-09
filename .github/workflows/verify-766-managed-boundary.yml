@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Verify managed adapter boundaries
+on:
+  push:
+    branches: [verify/766-managed-boundary-1d03b97d37b5]
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: '1'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1d03b97d37b5fa40d2e36fc09355d1cc55299422
+          persist-credentials: false
+      - name: Install native dependencies and verify exact product
+        run: |
+          test "$(git rev-parse HEAD)" = '1d03b97d37b5fa40d2e36fc09355d1cc55299422'
+          echo "Product SHA $(git rev-parse HEAD)"
+          mkdir -p apps/desktop/dist
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev xvfb xauth
+          rustup show active-toolchain || rustup toolchain install
+          cargo fmt --all -- --check
+      - name: Check workspace dependency policy
+        run: cargo xtask deps
+      - name: Check dependency bans
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
+        with:
+          command: check bans
+          arguments: --locked
+      - name: Check architecture fixture
+        run: cargo test --locked -j1 -p xtask the_listed_adapter_edges_pass -- --test-threads=1
+      - name: Check managed transport
+        run: cargo test --locked -j1 -p tauminus-cloud --features managed-http managed_http:: -- --test-threads=1
+      - name: Check managed IPC
+        run: xvfb-run -a cargo test --locked -j1 -p tauminus-desktop --lib cloud::managed::tests:: -- --test-threads=1
+      - name: Check Azure IPC
+        run: xvfb-run -a cargo test --locked -j1 -p tauminus-desktop --lib cloud::azure::tests:: -- --test-threads=1
+      - name: Check binding export
+        run: xvfb-run -a cargo test --locked -j1 -p tauminus-desktop --lib export_typescript_bindings -- --test-threads=1
+      - name: Verify generated IPC file
+        run: git diff --exit-code -- apps/desktop/src/ipc/bindings.ts
