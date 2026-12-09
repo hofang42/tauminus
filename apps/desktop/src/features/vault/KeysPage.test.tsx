@@ -11,6 +11,38 @@ import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { KeysPage } from "./KeysPage.tsx";
 
+it("clears a saved token from the form and removes only the selected provider", async () => {
+  const vault = fakeVault();
+  await vault.create("test password");
+  await vault.setProviderToken("linear", "fixture-linear");
+  const shell = new Workbench({
+    hosts: fakeHosts(),
+    sessions: fakeSessions,
+    vault,
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  try {
+    const view = await render(<KeysPage shell={shell} host={undefined} />);
+    await view.getByRole("button", { name: "Service tokens" }).click();
+    const input = view.getByLabelText("New token");
+    await expect.element(input).toBeEnabled();
+    await input.fill("fixture-github");
+    await view.getByRole("button", { name: "Save token" }).click();
+    await expect.element(view.getByRole("status")).toHaveTextContent("Token stored on this device.");
+    await expect.element(input).toHaveValue("");
+    expect(await vault.providerTokenPresent("github")).toBe(true);
+    await view.getByRole("button", { name: "Remove token" }).click();
+    await expect.element(view.getByRole("status")).toHaveTextContent("No token stored.");
+    expect(await vault.providerTokenPresent("github")).toBe(false);
+    expect(await vault.providerTokenPresent("linear")).toBe(true);
+  } finally {
+    shell.dispose();
+  }
+});
+
 it("keeps the identity when its saved host assignments cannot be loaded", async () => {
   const hosts = fakeHosts();
   const vault = fakeVault();

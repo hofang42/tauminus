@@ -16,6 +16,7 @@ import {
 } from "react";
 
 import type { Workbench } from "@/app/workbench.ts";
+import { ProviderTokens } from "./ProviderTokens.tsx";
 import { KnownHosts } from "./KnownHosts.tsx";
 import { IdentityDetails, keyType, Fingerprint } from "./IdentityDetails.tsx";
 import { indexAssignments } from "./assignments.ts";
@@ -89,7 +90,7 @@ export function KeysPage({
     <div className="tm-keys">
       <h3>Keys &amp; vaults</h3>
       <div className="flex gap-2">
-        {["Identities", "Known hosts"].map((item) => (
+        {["Identities", "Known hosts", "Service tokens"].map((item) => (
           <button
             key={item}
             type="button"
@@ -144,6 +145,8 @@ export function KeysPage({
               }
               onDone={() => shell.hostActions.vaultUnlocked()}
             />
+          ) : tab === "Service tokens" ? (
+            <ProviderTokens store={store} />
           ) : (
             <Unlocked
               compact={compact}

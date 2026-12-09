@@ -317,6 +317,8 @@ macro_rules! registered_commands {
             clipboard::clipboard_osc52_read,
             clipboard::clipboard_allow_session,
             clipboard::clipboard_allow_host,
+            vault::vault_provider_token_present,
+            vault::vault_set_provider_token,
             vault::vault_status,
             vault::vault_create,
             vault::vault_unlock,
@@ -764,7 +766,7 @@ fn manage_projects<R: tauri::Runtime>(
         &saved,
         &hosts,
         tauminus_store::SealedGuardAudit::new(
-            vault,
+            Arc::clone(&vault),
             Arc::new(tauminus_store::FileGuardEventStore::new(
                 config_dir.join("guard-events"),
             )),
@@ -777,6 +779,12 @@ fn manage_projects<R: tauri::Runtime>(
         hosts,
         home,
     ));
+    let opened = opened.map(|projects| {
+        projects.with_forge_credentials(
+            vault,
+            Arc::new(tauminus_forge::TokenRequests::default()),
+        )
+    });
     app.manage(project_state(opened, &git));
     app.manage(git);
     Some(saved)

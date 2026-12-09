@@ -66,12 +66,22 @@ export function fakeVault(idleSetting?: () => number): FakeVault {
       lineDigest: null,
     },
   ];
+  const providerTokens = new Set<string>();
   const installed: string[] = [];
   const open = () => {
     if (!unlocked) fail("vault_locked", "the vault is locked");
   };
   const view = ({ password: _p, privateKey: _k, ...shown }: Stored): IdentityView => shown;
   return {
+    async providerTokenPresent(provider) {
+      open();
+      return providerTokens.has(provider);
+    },
+    async setProviderToken(provider, token) {
+      open();
+      if (token === null) providerTokens.delete(provider);
+      else providerTokens.add(provider);
+    },
     unlocked: () => unlocked,
     async status(): Promise<VaultStatusSpec> {
       return {

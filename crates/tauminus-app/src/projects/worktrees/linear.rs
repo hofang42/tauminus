@@ -160,6 +160,9 @@ impl Projects {
         if expected_project.is_some_and(|id| id != configured) {
             return Err(TaskWorktreeError::ProjectChanged);
         }
+        let bytes = if let Some(body) = self.authenticated_forge_read(crate::ForgeRead::LinearIssues { query: QUERY, project: &configured, after }).await? {
+            body
+        } else {
         let vars = serde_json::json!({"id":configured,"after":after}).to_string();
         let mut request = ExecRequest::new(vec![
             "linear".to_owned(),
@@ -181,8 +184,10 @@ impl Projects {
         if output.code != Some(0) || output.truncated || output.stopped_at_cap {
             return Err(TaskWorktreeError::LinearIssues);
         }
+            output.stdout
+        };
         let response: Envelope =
-            serde_json::from_slice(&output.stdout).map_err(|_| TaskWorktreeError::LinearIssues)?;
+            serde_json::from_slice(&bytes).map_err(|_| TaskWorktreeError::LinearIssues)?;
         let project = response.data.project;
         if project.id != configured || project.issues.nodes.len() > 50 {
             return Err(TaskWorktreeError::LinearIssues);

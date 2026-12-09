@@ -334,6 +334,28 @@ type VaultState<'a> = State<'a, Arc<Vault>>;
 
 #[tauri::command]
 #[specta::specta]
+pub(crate) async fn vault_provider_token_present(
+    vault: VaultState<'_>,
+    provider: String,
+) -> Result<bool, CommandError> {
+    let key = tauminus_app::vault::TokenProvider::parse(&provider)?;
+    Ok(vault.provider_token(key).await?.is_some())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn vault_set_provider_token(
+    vault: VaultState<'_>,
+    provider: String,
+    token: Option<String>,
+) -> Result<(), CommandError> {
+    let value = token.map(secret);
+    let key = tauminus_app::vault::TokenProvider::parse(&provider)?;
+    Ok(vault.set_provider_token(key, value).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub(crate) async fn vault_status(vault: VaultState<'_>) -> Result<VaultStatusSpec, CommandError> {
     Ok(vault.status().await.into())
 }

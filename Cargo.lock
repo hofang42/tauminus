@@ -5746,6 +5746,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
+ "serde_json",
  "tauminus-app",
  "tauminus-domain",
  "tokio",

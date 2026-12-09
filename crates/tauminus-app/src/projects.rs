@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+pub mod forge_credentials;
 mod worktrees;
 pub use worktrees::{TaskCheckout, TaskWorktree, TaskWorktreeError};
 
@@ -208,6 +209,7 @@ pub struct Projects {
     published: RwLock<PublishedProjects>,
     revision: watch::Sender<u64>,
     scope_fence: OnceLock<Arc<dyn ProjectScopeFence>>,
+    forge_credentials: Option<forge_credentials::ForgeCredentials>,
 }
 
 impl std::fmt::Debug for Projects {
@@ -247,7 +249,15 @@ impl Projects {
             list: Mutex::new(list),
             revision: watch::Sender::new(0),
             scope_fence: OnceLock::new(),
+            forge_credentials: None,
         })
+    }
+
+    /// Connects the device vault to the fixed-endpoint native forge transport.
+    #[must_use]
+    pub fn with_forge_credentials(mut self, vault: Arc<crate::vault::Vault>, transport: Arc<dyn forge_credentials::ForgeTransport>) -> Self {
+        self.forge_credentials = Some(forge_credentials::ForgeCredentials { vault, transport });
+        self
     }
 
     pub(crate) fn snapshot(&self) -> Arc<ProjectList> {

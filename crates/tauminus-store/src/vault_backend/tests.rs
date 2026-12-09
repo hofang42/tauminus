@@ -623,3 +623,45 @@ fn the_sync_setup_is_kept_with_its_target_and_can_be_removed() {
     let open = backend.unlock(&secret("correct horse")).unwrap();
     assert!(open.sync_setup().unwrap().is_none());
 }
+
+#[test]
+fn provider_tokens_are_encrypted_local_records_separate_from_syncable_identities() {
+    use tauminus_app::vault::TokenProvider;
+    let (dir, backend) = backend(Arc::default());
+    let password = secret("test master password");
+    let synthetic = secret("synthetic-provider-credential-for-test");
+    let mut open = backend.create(&password).unwrap();
+    open.set_provider_token(TokenProvider::GitHub, Some(&synthetic))
+        .unwrap();
+    open.save().unwrap();
+    drop(open);
+    let bytes = std::fs::read(dir.0.join("vault.json")).unwrap();
+    assert!(
+        !bytes
+            .windows(synthetic.len())
+            .any(|window| window == synthetic.as_bytes())
+    );
+    let mut open = backend.unlock(&password).unwrap();
+    assert_eq!(
+        open.provider_token(TokenProvider::GitHub)
+            .unwrap()
+            .as_deref(),
+        Some(&*synthetic)
+    );
+    assert!(
+        open.provider_token(TokenProvider::Linear)
+            .unwrap()
+            .is_none()
+    );
+    assert!(open.identities().unwrap().is_empty());
+    open.set_provider_token(TokenProvider::GitHub, None)
+        .unwrap();
+    open.save().unwrap();
+    drop(open);
+    let open = backend.unlock(&password).unwrap();
+    assert!(
+        open.provider_token(TokenProvider::GitHub)
+            .unwrap()
+            .is_none()
+    );
+}

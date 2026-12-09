@@ -8,6 +8,9 @@
 
 mod cache;
 mod github;
+mod tokens;
+
+pub use tokens::TokenRequests;
 
 pub use cache::DiskAvatarCache;
 pub use github::{AVATAR_HOST, GithubAvatars, avatar_url, redirect_allowed};

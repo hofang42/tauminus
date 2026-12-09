@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::{TaskCheckout, TaskWorktreeError, pinned_read};
-use crate::ports::{ExecRequest, HostExec};
+use crate::ports::ExecRequest;
 use tauminus_domain::HostRef;
 use tauminus_domain::forge::github_repository;
 
@@ -40,7 +40,7 @@ impl TaskCheckout {
             self.identity.clone(),
         );
         drop(self);
-        let text = before.feedback(projects.exec.as_ref(), pr).await?;
+        let text = before.feedback(projects, pr).await?;
         let after = projects
             .task_checkout(&id, root, branch, path.as_str(), &identity)
             .await?;
@@ -168,7 +168,7 @@ impl ReviewSource {
     /// Read-only GitHub query. The renderer may supply a PR number or an HTTPS GitHub PR URL.
     async fn feedback(
         &self,
-        exec: &dyn HostExec,
+        projects: &crate::Projects,
         input: &str,
     ) -> Result<String, TaskWorktreeError> {
         let (repo, number) = if let Some(path) = input.strip_prefix("https://github.com/") {
@@ -189,6 +189,9 @@ impl ReviewSource {
             .filter(|n| *n > 0 && *n <= i32::MAX as u32)
             .ok_or(TaskWorktreeError::ReviewInput)?;
         let (owner, name) = repo.split_once('/').ok_or(TaskWorktreeError::ReviewInput)?;
+        if let Some(body) = projects.authenticated_forge_read(crate::ForgeRead::GitHubReview { query: QUERY, owner, name, number }).await? {
+            return self.format(&repo, number, &body);
+        }
         let mut request = ExecRequest::new(vec![
             "gh".into(),
             "api".into(),
@@ -206,7 +209,7 @@ impl ReviewSource {
         ])
         .limited(512 * 1024, Duration::from_secs(25));
         request.env.push(("GH_PROMPT_DISABLED".into(), "1".into()));
-        let output = exec
+        let output = projects.exec
             .run(&HostRef::Local, request)
             .await
             .map_err(|_| TaskWorktreeError::ReviewRead)?;

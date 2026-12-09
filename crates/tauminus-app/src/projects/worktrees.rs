@@ -94,6 +94,8 @@ impl TaskCheckout {
 
 #[derive(Debug, Error)]
 pub enum TaskWorktreeError {
+    #[error("Cannot read the forge credential: {0}")]
+    ForgeVault(crate::vault::VaultError),
     #[error(transparent)]
     Project(#[from] ProjectsError),
     #[error("Choose a local project whose folder is the root of a Git working tree.")]
@@ -190,7 +192,10 @@ pub enum TaskWorktreeError {
 struct GithubIssueRow {
     number: u64,
     title: String,
+    #[serde(default)]
     pr: bool,
+    #[serde(default)]
+    pull_request: Option<serde::de::IgnoredAny>,
 }
 
 fn task_name(name: &str) -> bool {
@@ -257,6 +262,9 @@ impl Projects {
             .ok_or(TaskWorktreeError::GithubOrigin)
         };
         let repo = origin().await?;
+        let bytes = if let Some(body) = self.authenticated_forge_read(crate::ForgeRead::GitHubIssues { repository: &repo, page }).await? {
+            body
+        } else {
         let endpoint = format!("repos/{repo}/issues?state=open&per_page=50&page={page}");
         let mut request = crate::ports::ExecRequest::new(vec![
             "gh".into(),
@@ -277,8 +285,10 @@ impl Projects {
         if out.code != Some(0) || out.truncated || out.stopped_at_cap {
             return Err(TaskWorktreeError::IssueList);
         }
+            out.stdout
+        };
         let rows: Vec<GithubIssueRow> =
-            serde_json::from_slice(&out.stdout).map_err(|_| TaskWorktreeError::IssueList)?;
+            serde_json::from_slice(&bytes).map_err(|_| TaskWorktreeError::IssueList)?;
         if rows.len() > 50
             || rows
                 .iter()
@@ -289,7 +299,7 @@ impl Projects {
         let more = rows.len() == 50;
         let entries = rows
             .into_iter()
-            .filter(|r| !r.pr)
+            .filter(|r| !r.pr && r.pull_request.is_none())
             .map(|r| {
                 (
                     format!("https://github.com/{repo}/issues/{}", r.number),

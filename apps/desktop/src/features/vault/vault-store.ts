@@ -102,6 +102,14 @@ export class VaultStore {
     await this.refresh();
   }
 
+  providerTokenPresent(provider: string): Promise<boolean> {
+    return this.#client.providerTokenPresent(provider);
+  }
+
+  setProviderToken(provider: string, token: string | null): Promise<void> {
+    return this.#client.setProviderToken(provider, token);
+  }
+
   knownHosts() {
     return this.#client.knownHosts();
   }
