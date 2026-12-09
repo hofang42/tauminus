@@ -78,11 +78,16 @@ jobs:
           TAUMINUS_LOG: "debug,russh=info"
         run: |
           set -euo pipefail
+          profile="$HOME/Library/Application Support/io.github.kkloudtarus.tauminus"
+          profiles="$RUNNER_TEMP/648-trial-profiles"
+          mkdir "$profiles"
           for trial in 1-before 2-after 3-after 4-before; do
             name="${trial#*-}"
             out="$GITHUB_WORKSPACE/results/$trial"
             executable="$GITHUB_WORKSPACE/bins/$name"
             mkdir -p "$out"
+            # The app restores the pane tree from state.db before the workload adds three panes.
+            test ! -e "$profile"
             cp "results/$name.sha" "$out/source-sha.txt"
             sysctl -n kern.bootsessionuuid > "$out/boot-id.txt"
             cmp "$out/boot-id.txt" results/boot-id.txt
@@ -96,6 +101,9 @@ jobs:
             printf '%s\n' "$native_status" > "$out/native-status.txt"
             printf '%s\n' "$gate_status" > "$out/editor-status.txt"
             date -u +%Y-%m-%dT%H:%M:%SZ > "$out/end.txt"
+            test -s "$profile/state.db"
+            sqlite3 -readonly "$profile/state.db" 'SELECT count(*) FROM workspaces;' > "$out/saved-workspaces.txt"
+            mv "$profile" "$profiles/$trial"
           done
       - name: Upload all trials and provenance
         if: always()
