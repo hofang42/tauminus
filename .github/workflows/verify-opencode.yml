@@ -1,0 +1,107 @@
+name: Verify OpenCode 1.19.6 receiver at 452e018b
+on:
+  push:
+    branches: [verify/780-live-receiver-452e018b]
+permissions:
+  contents: read
+concurrency:
+  group: pr780-live-opencode-receiver
+  cancel-in-progress: false
+jobs:
+  receiver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    env:
+      HEAD: 452e018b6e8cb14f32a5f152c7b065342b7b3da5
+      CARGO_BUILD_JOBS: "3"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out the exact OpenCode candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Auzema/tauminus
+          ref: 452e018b6e8cb14f32a5f152c7b065342b7b3da5
+          path: product
+          persist-credentials: false
+      - name: Prepare isolated receiver
+        run: |
+          set -euo pipefail
+          test "$(git -C product rev-parse HEAD)" = "$HEAD"
+          git -C product show -s --format='%H %s'
+          mkdir -p evidence product/apps/desktop/dist
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth tmux
+          curl --fail --location --retry 3 https://registry.npmjs.org/opencode-linux-x64/-/opencode-linux-x64-1.19.6.tgz -o evidence/linux.tgz
+          python3 prepare.py
+          git -C product diff --name-only
+          cd product
+          rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: product
+          shared-key: opencode-780-live-receiver
+      - name: Real TUI draft and ACP live turn
+        id: wire
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python3 -u wire.py 2>&1 | tee evidence/wire.log
+      - name: Build the native receiver tests
+        id: build
+        working-directory: product
+        run: |
+          set -euo pipefail
+          cargo test --locked -p tauminus-desktop --lib --no-run --message-format=json > ../evidence/build.jsonl
+          python3 - <<'PY'
+          import json, pathlib
+          p=pathlib.Path("../evidence")
+          items=(json.loads(s) for s in (p/"build.jsonl").read_text().splitlines())
+          binary=next(i["executable"] for i in items if i.get("executable") and i["target"]["name"]=="tauminus_desktop_lib")
+          (p/"native-exe.txt").write_text(binary)
+          print(binary)
+          PY
+      - name: Native Raw to Chat to Raw with held provider reply
+        id: live
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          xvfb-run --auto-servernum python3 -u native.py 2>&1 | tee evidence/native-driver.log
+      - name: Native lost receipt, changed history and later reply
+        id: recovery
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/780-bin"
+          tar -xzf evidence/linux.tgz -C "$RUNNER_TEMP/780-bin" --strip-components=2 package/bin/opencode
+          export TAUMINUS_OPENCODE_BIN="$RUNNER_TEMP/780-bin/opencode"
+          "$TAUMINUS_OPENCODE_BIN" --version
+          xvfb-run --auto-servernum "$(cat evidence/native-exe.txt)" --ignored --exact agents::chat::tests::opencode::native_opencode_handoff_preserves_the_displayed_turn --nocapture 2>&1 | tee evidence/native-recovery.log
+          grep -F '1 passed' evidence/native-recovery.log
+      - name: Native startup output ordering and bounds
+        id: bounds
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          "$(cat evidence/native-exe.txt)" agents::chat::tests::opencode:: --test-threads=1 --nocapture 2>&1 | tee evidence/native-bounds.log
+          grep -F '2 passed' evidence/native-bounds.log
+      - name: Keep receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: receiver-780-452e018b
+          path: |
+            evidence/*.log
+            evidence/*receipt.json
+          if-no-files-found: warn
+      - name: Verify all receiver evidence
+        if: always()
+        run: |
+          test "${{ steps.wire.outcome }}" = success
+          test "${{ steps.live.outcome }}" = success
+          test "${{ steps.recovery.outcome }}" = success
+          test "${{ steps.bounds.outcome }}" = success
