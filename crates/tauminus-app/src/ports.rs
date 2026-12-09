@@ -2915,7 +2915,14 @@ pub struct GitBlobComparison {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitIndexFingerprint {
+    pub id: DirIdentity,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitIndexTransaction {
+    pub reviewed_index: Option<GitIndexFingerprint>,
     pub git_dir: String,
     pub common_dir: String,
     pub symbolic_ref: Option<String>,
@@ -3185,6 +3192,18 @@ pub trait BoundHostExec: Send + Sync + 'static {
         Box::pin(async { Ok(None) })
     }
 
+    /// Stream a local Git index under the native index snapshot limit.
+    fn fingerprint_git_index<'a>(
+        &'a self,
+        _path: &'a str,
+    ) -> BoxFuture<'a, Result<GitIndexFingerprint, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::Unreachable(
+                "Git index fingerprinting is unavailable.".into(),
+            ))
+        })
+    }
+
     fn inspect_file<'a>(
         &'a self,
         _path: &'a str,
@@ -3206,7 +3225,7 @@ pub trait BoundHostExec: Send + Sync + 'static {
     fn run_git_branch_merge(
         &self,
         _request: ExecRequest,
-        _checkout: String,
+        _common: String,
         _destination: String,
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
         Box::pin(async {

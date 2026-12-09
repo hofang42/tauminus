@@ -230,7 +230,7 @@ impl TaskCheckout {
         }
         let target = format!("refs/heads/{destination}");
         let src = format!("refs/heads/{branch}");
-        worktree_repository(
+        let repo = worktree_repository(
             self.bound.as_ref(),
             &self.scope.root,
             &self.pins,
@@ -265,9 +265,12 @@ impl TaskCheckout {
             req.atomic_stdin = true;
             let output = self
                 .bound
-                .run_git_branch_merge(req, self.scope.root.to_string(), destination.to_owned())
+                .run_git_branch_merge(req, repo.common_dir.to_string(), destination.to_owned())
                 .await
-                .map_err(|_| TaskWorktreeError::ActionUnconfirmed)?;
+                .map_err(|error| match error {
+                    crate::ports::ExecError::Unresolved(_) => TaskWorktreeError::Execution(error),
+                    _ => TaskWorktreeError::ActionUnconfirmed,
+                })?;
             if output.code != Some(0)
                 || output.post_pin_error.is_some()
                 || output.truncated

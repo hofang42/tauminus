@@ -55,14 +55,8 @@ impl GitHost<'_> {
         let index = self
             .runner
             .exec
-            .inspect_file(index_path.as_str())
-            .await
-            .map_err(|_| {
-                GitError::Unavailable(
-                    "Conflict review requires a readable Git index of up to 64 KiB.".into(),
-                )
-            })?
-            .ok_or_else(unavailable)?;
+            .fingerprint_git_index(index_path.as_str())
+            .await?;
         let file = self
             .runner
             .exec
@@ -97,7 +91,6 @@ impl GitHost<'_> {
             return Err(unavailable());
         }
         let mut dispatch = self.head_pins(&target, Some(head)).await?;
-        dispatch.push(file_snapshot(index_path.to_string(), &index));
         dispatch.push(file_snapshot(file_path.to_string(), &file));
         let mut inspect = self.runner.request(
             &["ls-files", "--unmerged", "-z", "--", path],
@@ -135,8 +128,10 @@ impl GitHost<'_> {
         }
         let mode = resolution_mode.ok_or_else(unavailable)?;
         let preview = format!(
-            "Mark {path} resolved in {branch} at {head}\nIndex {}\nSaved file {} (mode {mode})\n\n{contents}",
-            sha256_hex(&index.bytes),
+            "Mark {path} resolved in {branch} at {head}\nIndex {}:{}, SHA-256 {}\nSaved file {} (mode {mode})\n\n{contents}",
+            index.id.device,
+            index.id.inode,
+            index.sha256,
             sha256_hex(&file.bytes)
         );
         let Some(approved) = approved else {
@@ -158,6 +153,7 @@ impl GitHost<'_> {
         let oid = self.parse_oid(hash)?;
         let entry = format!("{mode} {oid}\t{path}\0").into_bytes();
         let transaction = GitIndexTransaction {
+            reviewed_index: Some(index),
             git_dir: repo.git_dir.to_string(),
             common_dir: repo.common_dir.to_string(),
             symbolic_ref: Some(branch.clone()),

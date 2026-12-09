@@ -242,6 +242,18 @@ impl BoundHostExec for LocalBoundExec {
         Box::pin(async move { directory_pin(Path::new(path)).map(Some) })
     }
 
+    fn fingerprint_git_index<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> BoxFuture<'a, Result<tauminus_app::ports::GitIndexFingerprint, ExecError>> {
+        let path = PathBuf::from(path);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || fingerprint_git_index(&path))
+                .await
+                .map_err(|e| ExecError::ScopeChanged(e.to_string()))?
+        })
+    }
+
     fn inspect_file<'a>(
         &'a self,
         path: &'a str,
@@ -272,10 +284,10 @@ impl BoundHostExec for LocalBoundExec {
     fn run_git_branch_merge(
         &self,
         request: ExecRequest,
-        checkout: String,
+        common: String,
         destination: String,
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
-        git_reservation::merge(Arc::clone(&self.slots), request, checkout, destination)
+        git_reservation::merge(Arc::clone(&self.slots), request, common, destination)
     }
 
     fn run_git_transport(
@@ -445,6 +457,52 @@ fn inspect_file(path: &str) -> Result<Option<PinnedFile>, ExecError> {
         generation,
         bytes,
     }))
+}
+
+fn fingerprint_git_index(
+    path: &Path,
+) -> Result<tauminus_app::ports::GitIndexFingerprint, ExecError> {
+    use sha2::{Digest as _, Sha256};
+    use std::io::Read as _;
+    let changed = || {
+        ExecError::ScopeChanged("The Git index changed or exceeds the index snapshot limit.".into())
+    };
+    let (file, id) = open_pinned_file(path).map_err(|_| changed())?;
+    let meta = file.metadata().map_err(|_| changed())?;
+    if meta.len() > MAX_GIT_INDEX_SNAPSHOT_BYTES {
+        return Err(changed());
+    }
+    let mut input = (&file).take(meta.len() + 1);
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 16384];
+    let mut size = 0;
+    loop {
+        let n = input.read(&mut buffer).map_err(|_| changed())?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+        size += n as u64;
+    }
+    let current = file.metadata().map_err(|_| changed())?;
+    if size != meta.len()
+        || current.len() != size
+        || current.modified().map_err(|_| changed())? != meta.modified().map_err(|_| changed())?
+        || open_pinned_file(path).map_err(|_| changed())?.1 != id
+    {
+        return Err(changed());
+    }
+    Ok(tauminus_app::ports::GitIndexFingerprint {
+        id,
+        sha256: hash
+            .finalize()
+            .iter()
+            .fold(String::with_capacity(64), |mut out, byte| {
+                use std::fmt::Write as _;
+                write!(out, "{byte:02x}").expect("writing a String");
+                out
+            }),
+    })
 }
 
 fn verify_pins(pins: &[PathPin]) -> Result<(), ExecError> {
@@ -880,6 +938,7 @@ mod git_snapshot;
 use git_snapshot::{CopyMode, GitSnapshotDir, copy_metadata_file};
 
 struct IndexTransaction {
+    reviewed_index: Option<tauminus_app::ports::GitIndexFingerprint>,
     index: PathBuf,
     temporary: GitSnapshotDir,
     _common_locks: Option<crate::local_fs::GitLocks>,
@@ -925,12 +984,14 @@ impl IndexTransaction {
         let temporary =
             GitSnapshotDir::create_at(git_dir, "tm-index").map_err(index_transaction_error)?;
         let mut transaction = Self {
+            reviewed_index: metadata.reviewed_index.clone(),
             index: git_dir.join("index"),
             temporary,
             _common_locks: common,
             worktree_locks: worktree,
             had_index: false,
         };
+        transaction.verify_reviewed_index()?;
         copy_metadata_file(
             &transaction.index,
             &transaction.temporary_index(),
@@ -952,6 +1013,17 @@ impl IndexTransaction {
         Ok(transaction)
     }
 
+    fn verify_reviewed_index(&self) -> Result<(), ExecError> {
+        if let Some(expected) = &self.reviewed_index
+            && fingerprint_git_index(&self.index)? != *expected
+        {
+            return Err(ExecError::ScopeChanged(
+                "The reviewed Git index changed.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn temporary_index(&self) -> PathBuf {
         self.temporary.path().join("index")
     }
@@ -968,6 +1040,7 @@ impl IndexTransaction {
         }
         verify_pins(pins)?;
         verify_pins(baseline)?;
+        self.verify_reviewed_index()?;
         let absent = |path: &Path| {
             std::fs::symlink_metadata(path)
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
@@ -5298,6 +5371,7 @@ exec git "$@"
 
         let transaction = IndexTransaction::begin(
             &GitIndexTransaction {
+                reviewed_index: None,
                 git_dir: git_dir.to_str().unwrap().into(),
                 common_dir: git_dir.to_str().unwrap().into(),
                 symbolic_ref: Some("refs/heads/main".into()),
@@ -5323,6 +5397,7 @@ exec git "$@"
         let path = git_dir.to_str().unwrap();
         IndexTransaction::begin(
             &GitIndexTransaction {
+                reviewed_index: None,
                 git_dir: path.into(),
                 common_dir: path.into(),
                 symbolic_ref: None,

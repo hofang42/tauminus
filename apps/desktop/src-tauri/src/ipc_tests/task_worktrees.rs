@@ -197,6 +197,11 @@ fn reviewed_task_conflict_stages_only_the_approved_saved_file() {
         oid(&ours),
         oid(&theirs)
     );
+    let mut records = records;
+    for idx in 0..1600 {
+        use std::fmt::Write as _;
+        writeln!(records, "100644 {}\tlarge/file-{idx:04}.txt", oid(&ours)).unwrap();
+    }
     let mut child = std::process::Command::new("git")
         .current_dir(checkout)
         .args(["update-index", "--index-info"])
@@ -212,6 +217,16 @@ fn reviewed_task_conflict_stages_only_the_approved_saved_file() {
             json!({"selection":selection,"path":"tracked.txt","approved":approved}),
         )
     };
+    let index = run_test_git(
+        checkout,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    );
+    assert!(
+        std::fs::metadata(Path::new(oid(&index).as_str()))
+            .unwrap()
+            .len()
+            > 65536
+    );
     let before = run_test_git(checkout, &["ls-files", "-u", "--", "tracked.txt"]);
     let preview = action(None).unwrap();
     assert!(preview.as_str().unwrap().contains("saved resolution"));
@@ -230,8 +245,24 @@ fn reviewed_task_conflict_stages_only_the_approved_saved_file() {
         run_test_git(checkout, &["ls-files", "-u", "--", "tracked.txt"]),
         before
     );
+    let stale_index = action(None).unwrap();
+    std::fs::write(checkout.join("unrelated.txt"), b"retain this staged change").unwrap();
+    run_test_git(checkout, &["add", "unrelated.txt"]);
+    assert!(action(stale_index.as_str()).is_err());
+    assert_eq!(
+        run_test_git(checkout, &["ls-files", "-u", "--", "tracked.txt"]),
+        before
+    );
     let preview = action(None).unwrap();
     action(preview.as_str()).unwrap();
+    assert_eq!(
+        run_test_git(checkout, &["show", ":unrelated.txt"]),
+        b"retain this staged change"
+    );
+    assert_eq!(
+        run_test_git(checkout, &["show", ":large/file-1599.txt"]),
+        b"saved resolution\n"
+    );
     assert!(run_test_git(checkout, &["ls-files", "-u", "--", "tracked.txt"]).is_empty());
     assert_eq!(
         run_test_git(checkout, &["show", ":tracked.txt"]),

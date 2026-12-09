@@ -2448,6 +2448,7 @@ impl<'a> GitHost<'a> {
             }
         };
         let index_transaction = Some(GitIndexTransaction {
+            reviewed_index: None,
             git_dir: identity.git_dir.as_str().to_owned(),
             common_dir: identity.common_dir.as_str().to_owned(),
             symbolic_ref,
