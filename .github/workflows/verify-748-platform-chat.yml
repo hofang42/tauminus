@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, windows-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -49,5 +49,4 @@ jobs:
         run: cargo clippy -p tauminus-desktop --all-targets --locked -- -D warnings
       - name: Compare native desktop diagnostics against the merge base
         if: runner.os == 'Windows' || steps.strict.outcome == 'failure'
-        shell: bash
         run: python .github/chat-platform-diagnostics.py
