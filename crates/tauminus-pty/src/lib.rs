@@ -26,6 +26,7 @@ mod local_fs;
 #[cfg(unix)]
 pub use bundled_helper::verified_bundled_helper;
 mod local_host;
+pub use local_host::verify_pins as verify_local_checkout_pins;
 mod process;
 #[cfg(target_os = "linux")]
 mod run_peer;

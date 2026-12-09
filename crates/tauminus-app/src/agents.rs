@@ -1661,17 +1661,7 @@ impl AgentSessions {
         resync: bool,
     ) -> Result<SessionKey, AgentError> {
         let mut book = self.book();
-        if record.orchestration.is_some()
-            && (book.records.contains_key(&key)
-                || record
-                    .agent
-                    .as_ref()
-                    .is_some_and(|token| book.by_agent.contains_key(token))
-                || book.orchestration.is_worker(&key)
-                || book.lost.contains(&key.host))
-        {
-            return Err(AgentError::Duplicate);
-        }
+        book.check_parent_registration(&key, &record)?;
         // A start (or the runtime's adoption of an unconfirmed one) of a launch the
         // session's row already has, which the restart discovery made from the
         // session's marker and its pane's tag: the launch identity matches, so the

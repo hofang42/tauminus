@@ -230,7 +230,7 @@ impl Projects {
         {
             return Err(TaskWorktreeError::SetupChanged.to_string());
         }
-        drop(checkout._project_guard);
+        drop(checkout.project_guard);
         for (i, argv) in declared.commands.iter().enumerate() {
             let store = std::sync::Arc::clone(&self.store);
             let id = id.clone();

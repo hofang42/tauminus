@@ -83,6 +83,23 @@ pub(super) struct Registry {
     limits: HashMap<ProjectId, NonZeroUsize>,
 }
 
+impl Book {
+    pub(super) fn check_parent_registration(&self, key: &SessionKey, record: &Record) -> Result<(), AgentError> {
+        if record.orchestration.is_some()
+            && (self.records.contains_key(key)
+                || record
+                    .agent
+                    .as_ref()
+                    .is_some_and(|token| self.by_agent.contains_key(token))
+                || self.orchestration.is_worker(key)
+                || self.lost.contains(&key.host))
+        {
+            return Err(AgentError::Duplicate);
+        }
+        Ok(())
+    }
+}
+
 impl Registry {
     pub(super) fn is_worker(&self, key: &SessionKey) -> bool {
         self.slots.contains_key(key)
@@ -447,7 +464,7 @@ impl WorkerReservation {
     }
 
     /// Admit at the receiver while the saved project is pinned. The synchronous receiver must
-    /// not reenter AgentSessions. Return false only for a definite refusal.
+    /// not reenter `AgentSessions`. Return false only for a definite refusal.
     pub fn dispatch(
         self,
         saved: &RunProject,

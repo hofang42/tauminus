@@ -35,7 +35,7 @@ pub trait TaskRunAuthority: Send + Sync + 'static {
 
 /// A read-only Git view scoped to one verified, registered local checkout.
 pub struct TaskCheckout {
-    _project_guard: crate::ports::StoreLock,
+    project_guard: crate::ports::StoreLock,
     bound: Arc<dyn BoundHostExec>,
     identity: String,
     git: GitChanges,
@@ -89,6 +89,11 @@ impl TaskCheckout {
             .await?;
         self.confirm_identity().await?;
         Ok(text)
+    }
+
+    /// Files and directories that identified the registered checkout and its symbolic HEAD.
+    pub fn registration_pins(&self) -> &[PathPin] {
+        &self.pins
     }
 
     /// The registered checkout's physical directory, verified alongside its Git registration.
@@ -383,7 +388,7 @@ impl Projects {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "Git admission binds the selected project, host, repository, issue and caller")]
     async fn add_task_checkout(
         &self,
         id: &ProjectId,
@@ -438,27 +443,7 @@ impl Projects {
             path: path.as_str().to_owned(),
         });
         let result = if let Some(authority) = authority {
-            let directory = origin
-                .iter()
-                .find_map(|pin| match pin {
-                    PathPin::Dir { path, id } if path == root.as_str() => Some(*id),
-                    _ => None,
-                })
-                .ok_or(TaskWorktreeError::ProjectChanged)?;
-            // The native adapter pins cwd through spawn. A subsequent pathname-based -C
-            // would reopen the folder and lose that protection.
-            let index = request
-                .argv
-                .iter()
-                .position(|word| word == "-C")
-                .ok_or(TaskWorktreeError::ProjectChanged)?;
-            request.argv.drain(index..index + 2);
-            let dispatch: crate::ports::LocalSetupDispatch = Box::new(move || {
-                Box::pin(async move {
-                    authority.check()?;
-                    Ok(Box::new(()) as crate::ports::StoreLock)
-                })
-            });
+            let (directory, dispatch) = prepare_parent_git(&mut request, root, origin, authority)?;
             bound
                 .run_local_setup(request, root.to_string(), directory, dispatch)
                 .await
@@ -708,7 +693,7 @@ impl Projects {
         }
         pins.push(file_pin(&head, &file));
         Ok(TaskCheckout {
-            _project_guard: guard,
+            project_guard: guard,
             bound,
             identity: identity.to_owned(),
             git: GitChanges::new(Arc::clone(&self.exec)),
@@ -945,6 +930,36 @@ async fn checkout_identity(bound: &dyn BoundHostExec, checkout: &HostPath) -> Op
     let link = git_path(checkout, ".git").ok()?;
     let file = inspect_git_file(bound, &link).await.ok()?;
     Some(selection_identity(directory, &file))
+}
+
+fn prepare_parent_git(
+    request: &mut crate::ports::ExecRequest,
+    root: &HostPath,
+    origin: &[PathPin],
+    authority: Arc<dyn TaskRunAuthority>,
+) -> Result<(DirIdentity, crate::ports::LocalSetupDispatch), TaskWorktreeError> {
+    let directory = origin
+        .iter()
+        .find_map(|pin| match pin {
+            PathPin::Dir { path, id } if path == root.as_str() => Some(*id),
+            _ => None,
+        })
+        .ok_or(TaskWorktreeError::ProjectChanged)?;
+    // The native adapter pins cwd through spawn. A subsequent pathname-based -C
+    // would reopen the folder and lose that protection.
+    let index = request
+        .argv
+        .iter()
+        .position(|word| word == "-C")
+        .ok_or(TaskWorktreeError::ProjectChanged)?;
+    request.argv.drain(index..index + 2);
+    let dispatch: crate::ports::LocalSetupDispatch = Box::new(move || {
+        Box::pin(async move {
+            authority.check()?;
+            Ok(Box::new(()) as crate::ports::StoreLock)
+        })
+    });
+    Ok((directory, dispatch))
 }
 
 fn selection_identity(directory: DirIdentity, link: &PinnedFile) -> String {

@@ -407,7 +407,8 @@ fn inspect_file(path: &str) -> Result<Option<PinnedFile>, ExecError> {
     }))
 }
 
-fn verify_pins(pins: &[PathPin]) -> Result<(), ExecError> {
+/// Check filesystem identities and bounded file snapshots at native dispatch.
+pub fn verify_pins(pins: &[PathPin]) -> Result<(), ExecError> {
     for pin in pins {
         let matched = match pin {
             PathPin::Dir { path, id } => {

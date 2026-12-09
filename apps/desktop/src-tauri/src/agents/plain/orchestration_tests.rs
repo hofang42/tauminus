@@ -26,7 +26,7 @@ fn parent_cli() {
     let name = report.to_str().unwrap();
     let args = match name {
         "task-only" | "task-at-limit" => vec!["task".into(), "create".into(), name.into()],
-        "missing-cli" => vec!["worker".into(), "start".into(), "claude".into(), name.into()],
+        "missing-cli" => vec!["worker".into(), "start".into(), "claude-code".into(), name.into()],
         "fanout" => vec![
             "worker".into(),
             "fan-out".into(),
@@ -225,7 +225,8 @@ fi
         fs::write(root.join(format!("allow-{name}")), []).unwrap();
         observed(&root.join(name))
     };
-    assert!(run("missing-cli").starts_with("refused "));
+    let missing = run("missing-cli");
+    assert!(missing.contains("Not installed on This computer"), "{missing}");
     assert!(!directory_of("missing-cli").exists());
     assert_eq!(run("task-only"), "ok task/task-only\n");
     assert!(directory_of("task-only").join("setup-observed").is_file());

@@ -413,37 +413,48 @@ impl WorkerLauncher {
             return Err(launch_error("The selected worker checkout was replaced."));
         }
         checkout.confirm_identity().await.map_err(launch_error)?;
+        let registration = checkout.registration_pins().to_vec();
         let saved = RunProject::hold_checkout(checkout, &scope.project, &scope.host, &scope.folder)
             .map_err(launch_error)?;
         let local = self.shells.clone();
         let size = self.size;
         let (stream, receipt) = tauri::async_runtime::spawn_blocking(move || {
-            authority.check().map_err(launch_error)?;
-            let cwd = directory.cwd()?;
+            let mut launched = Err(launch_error("The calling run or selected checkout changed."));
             let receipt = reservation
                 .dispatch(&saved, |_, _| {
+                    if !authority.peer.owns(&authority.socket) || authority.root.cwd().is_err() {
+                        return false;
+                    }
+                    if let Err(error) = tauminus_pty::verify_local_checkout_pins(&registration) {
+                        launched = Err(launch_error(error));
+                        return false;
+                    }
+                    let Ok(cwd) = directory.cwd() else {
+                        return false;
+                    };
                     shell.cwd = Some(cwd);
+                    match local.launch_agent(&shell, size) {
+                        Ok(stream) => launched = Ok(stream),
+                        Err(error) => {
+                            // After an ambiguous native failure the process may still be running.
+                            let definitely_refused = matches!(
+                                &error,
+                                tauminus_app::SessionError::Launch(
+                                    tauminus_app::ports::LaunchError::Spawn { .. }
+                                        | tauminus_app::ports::LaunchError::FolderUnavailable { .. }
+                                )
+                            );
+                            launched = Err(CommandError::from(error));
+                            return !definitely_refused;
+                        }
+                    }
                     true
                 })
-                .map_err(launch_error)?
-                .ok_or_else(|| launch_error("The worker could not be admitted."))?;
-            match local.launch_agent(&shell, size) {
-                Ok(stream) => Ok((stream, receipt)),
-                Err(error) => {
-                    // Only an OS refusal before spawn releases the permit immediately. A failure
-                    // preparing the PTY after spawn has an unknown process outcome.
-                    if matches!(
-                        &error,
-                        tauminus_app::SessionError::Launch(
-                            tauminus_app::ports::LaunchError::Spawn { .. }
-                                | tauminus_app::ports::LaunchError::FolderUnavailable { .. }
-                        )
-                    ) {
-                        receipt.failed_before_start();
-                    }
-                    Err(CommandError::from(error))
-                }
-            }
+                .map_err(launch_error)?;
+            Ok::<_, CommandError>((
+                launched?,
+                receipt.ok_or_else(|| launch_error("The worker could not be admitted."))?,
+            ))
         })
         .await
         .map_err(launch_error)??;

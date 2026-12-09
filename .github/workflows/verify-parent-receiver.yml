@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 128
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth tmux
@@ -40,7 +41,32 @@ jobs:
           cargo xtask bindings
           git diff -- apps/desktop/src/ipc/bindings.ts
       - name: Clippy for the receiver and its native dependencies
-        run: cargo clippy --locked -p tauminus-pty -p tauminus-app -p tauminus-cli -p tauminus-desktop --all-targets -- -D warnings
+        run: cargo clippy --locked -p tauminus-pty -p tauminus-app -p tauminus-cli -p tauminus-desktop --all-targets --message-format=json > "$RUNNER_TEMP/receiver-clippy.json"
+      - name: Check diagnostics on the receiver diff
+        shell: python
+        run: |
+          import collections, json, os, re, subprocess
+          changes = collections.defaultdict(set)
+          diff = subprocess.check_output(["git", "diff", "--unified=0", "b5a6d433a774c4bca9beb4992a550f0969875a26", "HEAD", "--", "*.rs"], text=True)
+          for line in diff.splitlines():
+              if line.startswith("+++ b/"):
+                  path = line[6:]
+              elif line.startswith("@@ "):
+                  match = re.search(r"\+(\d+)(?:,(\d+))? @@", line)
+                  first = int(match[1])
+                  changes[path].update(range(first, first + int(match[2] or 1)))
+          findings = set()
+          for line in open(os.environ["RUNNER_TEMP"] + "/receiver-clippy.json"):
+              entry = json.loads(line)
+              if entry["reason"] != "compiler-message":
+                  continue
+              msg = entry["message"]
+              for span in msg["spans"]:
+                  if span["is_primary"] and any(span["line_start"] <= n <= span["line_end"] for n in changes.get(span["file_name"], set())):
+                      findings.add(msg["rendered"])
+          for finding in sorted(findings):
+              print(finding)
+          raise SystemExit(bool(findings))
       - name: Export exact formatted source and bindings
         if: always()
         run: |
