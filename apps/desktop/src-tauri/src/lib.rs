@@ -1197,6 +1197,10 @@ fn manage_agents<R: tauri::Runtime>(
         .cloned();
     app.manage(
         agents::AgentsState::new(agent_sessions, screens, sources, launch)
+            .with_projects(match &*app.state::<projects::ProjectsState>() {
+                projects::ProjectsState::Ready(projects) => Some(Arc::clone(projects)),
+                projects::ProjectsState::Unavailable(_) => None,
+            })
             .with_consent(consent)
             .with_state_store(state_store),
     );

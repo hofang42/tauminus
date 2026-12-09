@@ -12,7 +12,7 @@ use tauminus_app::ports::AgentRuntimeError;
 use tauminus_app::{LocalShells, PlainStaging, SessionManager};
 use tauminus_domain::agent_launch::AgentCli;
 use tauminus_domain::{HostRef, LocalShell, OsFamily, SessionKind, SessionMeta, TerminalSize};
-use tauri::{Manager as _, State};
+use tauri::State;
 use tauri::ipc::Channel;
 
 use super::{
@@ -204,9 +204,10 @@ impl Start {
     clippy::too_many_arguments,
     reason = "Tauri injects separate services and terminal channels"
 )]
-pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+pub(crate) async fn agent_open_plain(
     agents: State<'_, AgentsState>,
+    sessions: State<'_, Arc<SessionManager>>,
+    shells: State<'_, LocalShells>,
     preflight: State<'_, crate::preflight::PreflightState>,
     hosts: State<'_, crate::hosts::Hosts>,
     links: State<'_, Arc<crate::host_links::SavedLinks>>,
@@ -215,9 +216,6 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
     on_output: Channel<OutputChunk>,
     on_exit: Channel<SessionExit>,
 ) -> Result<PlainAgentOpened, CommandError> {
-    let sessions = app.state::<Arc<SessionManager>>();
-    let shells = app.state::<LocalShells>();
-    let projects = app.state::<crate::projects::ProjectsState>();
     let orchestrated = request.orchestration.take().unwrap_or(false);
     let mut request: StartRequest = request.try_into()?;
     let size = TerminalSize::try_from(size)?;
@@ -271,6 +269,7 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
                 "This host has no authenticated foreground worker channel.",
             ));
         }
+        let projects = agents.projects.as_deref().ok_or_else(|| launch_error("Saved projects are unavailable."))?;
         let project = request
             .project
             .as_ref()
@@ -283,7 +282,7 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
             .ok_or_else(|| launch_error("The launch adapter cannot verify this agent's mode."))?;
         #[cfg(target_os = "linux")]
         {
-            let (identity, commands) = projects.projects()?.worktree_setup(project, folder).await.map_err(launch_error)?;
+            let (identity, commands) = projects.worktree_setup(project, folder).await.map_err(launch_error)?;
             let commands = commands.ok_or_else(|| launch_error("The project setup configuration is invalid."))?;
             if !commands.is_empty() && !agents.consent.approve_setup(folder.to_owned(), commands.clone()).await {
                 return Err(launch_error("The project setup commands were not approved."));
@@ -291,7 +290,7 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
             approved_setup = Some((identity, commands));
         }
         let saved = tauminus_app::agents::orchestration::RunProject::hold(
-            projects.projects()?,
+            projects,
             project,
             &host,
             folder,
@@ -384,8 +383,8 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
         return Err(error.into());
     }
     #[cfg(target_os = "linux")]
-    if let (Some((receiver, peer)), Some(grant), crate::projects::ProjectsState::Ready(projects)) =
-        (receiver, grant, &*projects)
+    if let (Some((receiver, peer)), Some(grant), Some(projects)) =
+        (receiver, grant, agents.projects.as_ref())
     {
         let worker = orchestration::WorkerLauncher {
             projects: Arc::clone(projects),

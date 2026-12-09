@@ -236,6 +236,7 @@ fi
     assert_eq!(call(&app, "agent_revoke_orchestration", json!({"session": opened["session"]})).unwrap(), false);
     assert!(run("revoked").starts_with("refused "));
     assert!(!directory_of("revoked").exists());
+    assert!(std::process::Command::new("git").args(["config","--local","tauminus.worktreeSetup",r#"["/usr/bin/touch","setup-observed"]"#]).current_dir(&root).status().unwrap().success());
     fs::write(root.join("finish-parent"), []).unwrap();
     let exited = call(&app, "agent_open_plain", args(root.to_str().unwrap())).unwrap();
     let exit_address = observed(&root.join("exit-endpoint"));

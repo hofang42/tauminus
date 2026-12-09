@@ -371,7 +371,7 @@ impl Projects {
             name,
             linear_project,
             origin,
-            bound.as_ref(),
+            bound.as_ref(), authority,
         )
         .await
     }
@@ -386,6 +386,7 @@ impl Projects {
         linear_project: Option<&str>,
         origin: &[PathPin],
         bound: &dyn BoundHostExec,
+        authority: Option<Arc<dyn TaskRunAuthority>>,
     ) -> Result<TaskWorktree, TaskWorktreeError> {
         let path = location(root, name).ok_or(TaskWorktreeError::Repository)?;
         let branch = format!("task/{name}");
@@ -552,7 +553,7 @@ impl Projects {
         if identity != reviewed {
             return Err(TaskWorktreeError::ProjectChanged);
         }
-        self.add_task_checkout(id, host, &root, name, None, &pins, bound.as_ref())
+        self.add_task_checkout(id, host, &root, name, None, &pins, bound.as_ref(), None)
             .await
     }
 

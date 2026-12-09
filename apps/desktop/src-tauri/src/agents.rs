@@ -229,6 +229,8 @@ impl<R: tauri::Runtime> FullAccessConsent for DialogFullAccessConsent<R> {
 
 /// The agent sessions of every host, and the subscriptions to their list.
 pub(crate) struct AgentsState {
+    /// Saved projects available for authorizing a new foreground orchestration run.
+    pub(crate) projects: Option<Arc<tauminus_app::Projects>>,
     launch_guard: Option<Arc<LaunchGuard>>,
     pub(crate) sessions: Arc<AgentSessions>,
     /// Native confirmation dialog for enabling full access on a host.
@@ -503,6 +505,7 @@ impl AgentsState {
         launch_guard: Option<Arc<LaunchGuard>>,
     ) -> Self {
         Self {
+            projects: None,
             launch_guard,
             sessions,
             consent: Arc::new(DenyFullAccessConsent),
@@ -514,6 +517,11 @@ impl AgentsState {
             feeds: Arc::default(),
             relinking: LinkTasks::default(),
         }
+    }
+
+    pub(crate) fn with_projects(mut self, projects: Option<Arc<tauminus_app::Projects>>) -> Self {
+        self.projects = projects;
+        self
     }
 
     pub(crate) fn with_consent(mut self, consent: Arc<dyn FullAccessConsent>) -> Self {
