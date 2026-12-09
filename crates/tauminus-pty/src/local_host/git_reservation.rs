@@ -268,6 +268,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reviewed_task_advances_and_releases_the_reservation_with_relative_paths() {
+        let scratch = GitSnapshotDir::create_at(&std::env::temp_dir(), "tm-relative-test").unwrap();
+        let root = scratch.path();
+        successful(root, &["init", "-b", "main"]);
+        successful(root, &["config", "user.name", "Fixture"]);
+        successful(root, &["config", "user.email", "fixture@example.test"]);
+        successful(root, &["config", "worktree.useRelativePaths", "true"]);
+        successful(
+            root,
+            &[
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "old",
+            ],
+        );
+        let old = successful(root, &["rev-parse", "HEAD"]);
+        successful(root, &["branch", "integration"]);
+        successful(
+            root,
+            &[
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "new",
+            ],
+        );
+        let new = successful(root, &["rev-parse", "HEAD"]);
+        let request = ExecRequest::new(
+            [
+                "git",
+                "-C",
+                root.to_str().unwrap(),
+                "update-ref",
+                "refs/heads/integration",
+                &new,
+                &old,
+            ]
+            .map(str::to_owned)
+            .into(),
+        );
+        let before = successful(root, &["worktree", "list", "--porcelain"]);
+        let out = merge(
+            Arc::new(Semaphore::new(1)),
+            request,
+            root.join(".git").to_str().unwrap().into(),
+            "integration".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.code, Some(0));
+        assert_eq!(successful(root, &["rev-parse", "integration"]), new);
+        assert_eq!(
+            successful(root, &["worktree", "list", "--porcelain"]),
+            before
+        );
+        successful(root, &["switch", "integration"]);
+        assert_eq!(
+            successful(root, &["symbolic-ref", "HEAD"]),
+            "refs/heads/integration"
+        );
+    }
+
+    #[tokio::test]
     async fn reviewed_task_reservation_guards_attached_head_and_preserves_unexpected_files() {
         let scratch =
             GitSnapshotDir::create_at(&std::env::temp_dir(), "tm-reservation-test").unwrap();

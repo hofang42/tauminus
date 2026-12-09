@@ -3015,6 +3015,39 @@ mod cancellation_tests {
     }
 
     #[tokio::test]
+    async fn reviewed_task_large_index_refuses_stale_approval_and_preserves_other_entries() {
+        let repo = GitTestRepo::new("large-reviewed-index").await;
+        std::fs::write(repo.0.join("keep"), b"untouched").unwrap();
+        repo.git(&["add", "keep"]).await;
+        repo.git(&["commit", "-m", "base"]).await;
+        let filler = "a".repeat(220);
+        for n in 0..400 {
+            std::fs::write(repo.0.join(format!("{n}-{filler}")), []).unwrap();
+        }
+        repo.git(&["add", "--all"]).await;
+        let dir = repo.0.join(".git");
+        let index = dir.join("index");
+        assert!(std::fs::metadata(&index).unwrap().len() > 65536);
+        let stale = fingerprint_git_index(&index).unwrap();
+        std::fs::write(repo.0.join("another"), b"concurrent").unwrap();
+        repo.git(&["add", "another"]).await;
+        let fresh = fingerprint_git_index(&index).unwrap();
+        assert_ne!(fresh.sha256, stale.sha256);
+        let mut metadata = GitIndexTransaction {
+            git_dir: dir.to_str().unwrap().into(),
+            common_dir: dir.to_str().unwrap().into(),
+            symbolic_ref: None,
+            reviewed_index: Some(stale),
+        };
+        assert!(IndexTransaction::begin(&metadata, &[], &[]).is_err());
+        metadata.reviewed_index = Some(fresh);
+        let tx = IndexTransaction::begin(&metadata, &[], &[]).unwrap();
+        tx.publish(&[], &[]).unwrap();
+        assert_eq!(repo.git(&["show", ":another"]).await, b"concurrent");
+        assert_eq!(repo.git(&["show", ":keep"]).await, b"untouched");
+    }
+
+    #[tokio::test]
     async fn worktree_move_holds_the_checkout_locks_until_its_child_exits() {
         let repo = GitTestRepo::new("worktree-move-locks").await;
         repo.git(&["commit", "--allow-empty", "-m", "fixture"])
