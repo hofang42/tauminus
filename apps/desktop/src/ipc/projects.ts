@@ -66,6 +66,12 @@ export const BROWSE_LIMIT = 5000;
  */
 export interface ProjectsClient {
   list(): Promise<ProjectView[]>;
+  linearIssues(
+    id: string,
+    expectedPath: string,
+    expectedProject: string | null,
+    after: string | null,
+  ): Promise<[string, [string, string][], string | null]>;
   githubIssues(
     id: string,
     expectedPath: string,
@@ -79,7 +85,12 @@ export interface ProjectsClient {
     path: string,
     scope: GitDiffScopeSpec,
   ): Promise<GitDiffView>;
-  createWorktree(id: string, expectedPath: string, name: string): Promise<TaskWorktreeView>;
+  createWorktree(
+    id: string,
+    expectedPath: string,
+    name: string,
+    linearProject?: string,
+  ): Promise<TaskWorktreeView>;
   /** Moves the checkout to a private folder and detaches its HEAD. */
   removeWorktree(id: string, expectedPath: string, branch: string, path: string): Promise<string>;
   /** Checks that the folder exists and can be listed, then reads its Git root. */
@@ -143,6 +154,8 @@ async function unwrap<T>(result: Result<T>): Promise<T> {
 
 export const tauriProjects: ProjectsClient = {
   list: () => unwrap(commands.projectsList()),
+  linearIssues: (id, expectedPath, expectedProject, after) =>
+    unwrap(commands.projectLinearIssues(id, expectedPath, expectedProject, after)),
   githubIssues: (id, expectedPath, page) =>
     unwrap(commands.projectGithubIssues(id, expectedPath, page)),
   taskWorktrees: (id) => unwrap(commands.projectTaskWorktrees(id)),
@@ -150,8 +163,8 @@ export const tauriProjects: ProjectsClient = {
     unwrap(commands.projectTaskPullRequestText(selection, base)),
   taskStatus: (selection) => unwrap(commands.projectTaskStatus(selection)),
   taskDiff: (selection, path, scope) => unwrap(commands.projectTaskDiff(selection, path, scope)),
-  createWorktree: (id, expectedPath, name) =>
-    unwrap(commands.projectCreateWorktree(id, expectedPath, name)),
+  createWorktree: (id, expectedPath, name, linearProject) =>
+    unwrap(commands.projectCreateWorktree(id, expectedPath, name, linearProject ?? null)),
   removeWorktree: (id, expectedPath, branch, path) =>
     unwrap(commands.projectRemoveWorktree(id, expectedPath, branch, path)),
   add: (input) => unwrap(commands.projectAdd(input)),

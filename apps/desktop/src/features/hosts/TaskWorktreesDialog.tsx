@@ -12,6 +12,7 @@ import { Dialog } from "@/design/Dialog.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
 import type { ProjectView, TaskWorktreeView } from "@/ipc/projects.ts";
 import { messageOf } from "./hosts-store.ts";
+import { LinearIssuePicker } from "./LinearIssuePicker.tsx";
 import { ProjectIssuePicker } from "./ProjectIssuePicker.tsx";
 import { projectKey } from "./tree-state.ts";
 
@@ -44,6 +45,15 @@ export function TaskWorktreesDialog({
 }) {
   const [entries, setEntries] = useState<TaskWorktreeView[]>();
   const [input, setInput] = useState("");
+  const [linearSelection, setLinearSelection] = useState<{
+    id: string;
+    path: string;
+    provider: string;
+  }>();
+  const enter = (value: string) => {
+    setInput(value);
+    setLinearSelection(undefined);
+  };
   const [removing, setRemoving] = useState<TaskWorktreeView>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
@@ -74,14 +84,22 @@ export function TaskWorktreesDialog({
       active = false;
     };
   }, [shell, project.id]);
-  const name = taskName(input);
+  const selectionCurrent =
+    !linearSelection ||
+    (linearSelection.id === project.id && linearSelection.path === project.path);
+  const name = selectionCurrent ? taskName(input) : undefined;
   const create = async () => {
     if (!entries || !name || pending) return;
     setPending(true);
     setError(undefined);
     setInspectPath(undefined);
     try {
-      const added = await shell.projects.createWorktree(project.id, project.path, name);
+      const added = await shell.projects.createWorktree(
+        project.id,
+        project.path,
+        name,
+        linearSelection?.provider,
+      );
       publish([...entries, added]);
       onClose();
     } catch (failure) {
@@ -241,7 +259,16 @@ export function TaskWorktreesDialog({
       <ProjectIssuePicker
         key={JSON.stringify([project.id, project.path])}
         load={(page) => shell.projects.githubIssues(project, page)}
-        choose={setInput}
+        choose={enter}
+        disabled={pending || !entries}
+      />
+      <LinearIssuePicker
+        key={JSON.stringify(["linear", project.id, project.path])}
+        load={(provider, after) => shell.projects.linearIssues(project, provider, after)}
+        choose={(url, provider) => {
+          setInput(url);
+          setLinearSelection({ id: project.id, path: project.path, provider });
+        }}
         disabled={pending || !entries}
       />
       <form
@@ -263,7 +290,7 @@ export function TaskWorktreesDialog({
               value={input}
               maxLength={2048}
               placeholder="release-notes"
-              onChange={(event) => setInput(event.target.value)}
+              onChange={(event) => enter(event.target.value)}
             />
           )}
         </Field>
