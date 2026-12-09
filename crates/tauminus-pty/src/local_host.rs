@@ -269,6 +269,46 @@ impl BoundHostExec for LocalBoundExec {
         local_run(&self.slots, request, cancel, None)
     }
 
+    fn run_git_branch_merge(
+        &self,
+        request: ExecRequest,
+        checkout: String,
+        destination: String,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        git_reservation::merge(Arc::clone(&self.slots), request, checkout, destination)
+    }
+
+    fn run_git_transport(
+        &self,
+        mut request: ExecRequest,
+        common: String,
+        sha256: bool,
+        dispatch: Option<tauminus_app::ports::LocalSetupDispatch>,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async move {
+            let isolated = GitSnapshotDir::transport(Path::new(&common), sha256)?;
+            let path = isolated
+                .path()
+                .to_str()
+                .ok_or_else(|| ExecError::Spawn("Invalid temporary Git directory".into()))?;
+            request.argv.splice(
+                1..1,
+                [
+                    "--git-dir".to_owned(),
+                    path.to_owned(),
+                    "-C".to_owned(),
+                    path.to_owned(),
+                ],
+            );
+            if let Some(dispatch) = dispatch {
+                let dir = (path.to_owned(), directory_pin(isolated.path())?, dispatch);
+                local_run_at(&self.slots, request, None, Some(dir), None).await
+            } else {
+                local_run(&self.slots, request, None, None).await
+            }
+        })
+    }
+
     fn run_worktree_move(
         &self,
         request: ExecRequest,
@@ -831,6 +871,9 @@ fn setup_directory(
 
 #[cfg(windows)]
 use process_job::spawn as spawn_process_at;
+
+#[path = "local_host/git_reservation.rs"]
+mod git_reservation;
 
 #[path = "local_host/git_snapshot.rs"]
 mod git_snapshot;

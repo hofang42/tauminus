@@ -3202,6 +3202,36 @@ pub trait BoundHostExec: Send + Sync + 'static {
         cancel: Option<watch::Receiver<bool>>,
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>>;
 
+    /// Reserve the integration branch with Git while applying its approved compare-and-swap.
+    fn run_git_branch_merge(
+        &self,
+        _request: ExecRequest,
+        _checkout: String,
+        _destination: String,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::Unreachable(
+                "Reviewed merge is unavailable.".into(),
+            ))
+        })
+    }
+
+    /// Run a Git network operation with a private bare Git directory. Only the selected
+    /// source's object database is available; repository transport configuration is excluded.
+    fn run_git_transport(
+        &self,
+        _request: ExecRequest,
+        _common: String,
+        _sha256: bool,
+        _dispatch: Option<LocalSetupDispatch>,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::Unreachable(
+                "Reviewed Git transport is unavailable on this host.".into(),
+            ))
+        })
+    }
+
     /// Hold this local checkout's Git index and HEAD locks through dispatch
     /// pin verification, relocation and child exit.
     fn run_worktree_move(

@@ -856,6 +856,53 @@ pub(crate) async fn project_task_diff(
 
 #[tauri::command]
 #[specta::specta]
+pub(crate) async fn project_task_branch_action(
+    state: State<'_, ProjectsState>,
+    selection: TaskCheckoutSelection,
+    destination: Option<String>,
+    approved: Option<String>,
+) -> Result<String, CommandError> {
+    let task = selection.resolve(&state).await?;
+    match destination {
+        Some(branch) => {
+            task.merge_to_branch(&selection.branch, &branch, approved.as_deref())
+                .await
+        }
+        None => {
+            task.push_branch(
+                state.projects()?,
+                &selection.project_path,
+                &selection.branch,
+                approved.as_deref(),
+            )
+            .await
+        }
+    }
+    .map_err(invalid)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_task_conflict_resolution(
+    state: State<'_, ProjectsState>,
+    selection: TaskCheckoutSelection,
+    path: String,
+    approved: Option<String>,
+) -> Result<String, CommandError> {
+    selection
+        .resolve(&state)
+        .await?
+        .review_conflict(
+            &path,
+            approved.as_deref(),
+            Arc::new(tauminus_pty::LocalProjectFs::new()),
+        )
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub(crate) async fn project_task_pull_request_text(
     state: State<'_, ProjectsState>,
     selection: TaskCheckoutSelection,

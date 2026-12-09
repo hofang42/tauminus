@@ -313,6 +313,8 @@ export const commands = {
 	projectTaskStatus: (selection: TaskCheckoutSelection) => typedError<GitStatusView_Serialize, CommandError>(__TAURI_INVOKE("project_task_status", { selection })),
 	projectTaskPortInUse: (selection: TaskCheckoutSelection, port: number) => typedError<boolean, CommandError>(__TAURI_INVOKE("project_task_port_in_use", { selection, port })),
 	projectTaskDiff: (selection: TaskCheckoutSelection, path: string, scope: GitDiffScopeSpec) => typedError<GitDiffView_Serialize, CommandError>(__TAURI_INVOKE("project_task_diff", { selection, path, scope })),
+	projectTaskBranchAction: (selection: TaskCheckoutSelection, destination: string | null, approved: string | null) => typedError<string, CommandError>(__TAURI_INVOKE("project_task_branch_action", { selection, destination, approved })),
+	projectTaskConflictResolution: (selection: TaskCheckoutSelection, path: string, approved: string | null) => typedError<string, CommandError>(__TAURI_INVOKE("project_task_conflict_resolution", { selection, path, approved })),
 	projectTaskPullRequestText: (selection: TaskCheckoutSelection, base: string) => typedError<string, CommandError>(__TAURI_INVOKE("project_task_pull_request_text", { selection, base })),
 	projectTaskReviewFeedback: (selection: TaskCheckoutSelection, head: string, pr: string) => typedError<string, CommandError>(__TAURI_INVOKE("project_task_review_feedback", { selection, head, pr })),
 	/**

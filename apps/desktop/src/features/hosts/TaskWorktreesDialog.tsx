@@ -6,8 +6,11 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { TaskServicePort } from "./TaskServicePort.tsx";
 import { TaskReviewFeedback } from "./TaskReviewFeedback.tsx";
 import { PullRequestDraft } from "@/features/inspector/PullRequestDraft.tsx";
-import { GitDiffTab } from "@/features/inspector/GitDiffTab.tsx";
-import type { GitClient, GitStatusView, GitStatusEntryView } from "@/ipc/git.ts";
+import { TaskFileReview } from "./TaskFileReview.tsx";
+import { TaskCommitDraft } from "./TaskCommitDraft.tsx";
+import { TaskBranchActions } from "./TaskBranchActions.tsx";
+import { TaskConflictResolution } from "./TaskConflictResolution.tsx";
+import type { GitStatusView, GitStatusEntryView } from "@/ipc/git.ts";
 import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
@@ -493,13 +496,6 @@ export function TaskWorktreeDetails({
         : undefined,
     [project.id, project.path, task],
   );
-  const git = useMemo<Pick<GitClient, "diff"> | undefined>(
-    () =>
-      selection && {
-        diff: (_id, path, scope) => shell.projects.taskDiff(selection, path, scope ?? "head"),
-      },
-    [shell.projects, selection],
-  );
 
   useEffect(() => {
     let current = true;
@@ -554,6 +550,20 @@ export function TaskWorktreeDetails({
             />
           )}
           <h3>Changes</h3>
+          {!status.stale && status.branch.oid && (
+            <TaskBranchActions
+              key={JSON.stringify([selection, status.branch.oid])}
+              run={(branch, approved) =>
+                shell.projects.taskBranchAction(selection, branch, approved)
+              }
+            />
+          )}
+          {status.entries.some((row) => row.staged) && (
+            <TaskCommitDraft
+              key={JSON.stringify([selection, status.branch.oid])}
+              read={() => shell.projects.taskStatus(selection)}
+            />
+          )}
           {status.truncated && <output>Git returned a partial list of changes.</output>}
           {!status.truncated && !status.entries.length && <p>No changes in this checkout.</p>}
           <ul className="max-h-56 overflow-auto">
@@ -572,11 +582,24 @@ export function TaskWorktreeDetails({
               </li>
             ))}
           </ul>
-          {file && git && (
-            <GitDiffTab
-              key={JSON.stringify([file.path, file.staged])}
-              git={git}
-              project={project.id}
+          {file?.state === "conflicted" && !status.stale && (
+            <TaskConflictResolution
+              key={JSON.stringify([selection, file.path])}
+              read={(approved) =>
+                shell.projects.taskConflictResolution(selection, file.path, approved)
+              }
+              resolved={async () => {
+                setStatus(await shell.projects.taskStatus(selection));
+                setFile(undefined);
+              }}
+            />
+          )}
+          {file && (
+            <TaskFileReview
+              key={JSON.stringify([selection, file.path, file.staged, status.branch.oid])}
+              shell={shell}
+              selection={selection}
+              head={status.stale ? null : status.branch.oid}
               path={file.path}
               scope={file.staged ? "staged" : "unstaged"}
             />

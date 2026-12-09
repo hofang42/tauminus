@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod branch_actions;
 mod linear;
 mod setup;
 
@@ -29,7 +30,7 @@ pub struct TaskWorktree {
 
 /// A read-only Git view scoped to one verified, registered local checkout.
 pub struct TaskCheckout {
-    _project_guard: crate::ports::StoreLock,
+    _project_guard: Option<crate::ports::StoreLock>,
     bound: Arc<dyn BoundHostExec>,
     identity: String,
     git: GitChanges,
@@ -47,6 +48,28 @@ impl std::fmt::Debug for TaskCheckout {
 }
 
 impl TaskCheckout {
+    /// Preview the saved contents of a conflicted file or apply the exact approved resolution.
+    ///
+    /// # Errors
+    /// Returns an error if the file, index or checkout changed or Git declined the update.
+    pub async fn review_conflict(
+        &self,
+        path: &str,
+        approved: Option<&str>,
+        filesystem: Arc<dyn ProjectFs>,
+    ) -> Result<String, GitError> {
+        self.git
+            .task_conflict(
+                &self.project,
+                filesystem,
+                &self.scope,
+                &self.pins,
+                path,
+                approved,
+            )
+            .await
+    }
+
     pub async fn status(&self) -> Result<GitStatus, GitError> {
         let status = self
             .git
@@ -94,6 +117,26 @@ impl TaskCheckout {
 
 #[derive(Debug, Error)]
 pub enum TaskWorktreeError {
+    #[error(
+        "Choose an HTTPS origin without embedded credentials, or a Git service on the loopback interface."
+    )]
+    PushDestination,
+    #[error("Choose an existing local branch with an exact Git branch name.")]
+    ActionInput,
+    #[error("The source or destination changed. Review the action again.")]
+    ActionChanged,
+    #[error("The destination is already at the task commit.")]
+    ActionUpToDate,
+    #[error("The destination has diverged. A fast-forward is unavailable.")]
+    ActionDiverged,
+    #[error("The destination branch is checked out. Select an inactive integration branch.")]
+    ActionCheckedOut,
+    #[error("Git could not confirm the operation. Refresh both branches before retrying.")]
+    ActionFailed,
+    #[error(
+        "Git started this update, but its final result is unknown. Refresh the destination before retrying."
+    )]
+    ActionUnconfirmed,
     #[error(transparent)]
     Project(#[from] ProjectsError),
     #[error("Choose a local project whose folder is the root of a Git working tree.")]
@@ -545,7 +588,7 @@ impl Projects {
         }
         pins.push(file_pin(&head, &file));
         Ok(TaskCheckout {
-            _project_guard: guard,
+            _project_guard: Some(guard),
             bound,
             identity: identity.to_owned(),
             git: GitChanges::new(Arc::clone(&self.exec)),

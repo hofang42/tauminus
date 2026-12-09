@@ -177,6 +177,18 @@ export class ProjectsStore {
     return this.#needClient().taskReviewFeedback(selection, head, pr);
   }
 
+  taskBranchAction(
+    selection: TaskCheckoutSelection,
+    destination: string | null,
+    approved: string | null,
+  ) {
+    return this.#needClient().taskBranchAction(selection, destination, approved);
+  }
+
+  taskConflictResolution(selection: TaskCheckoutSelection, path: string, approved: string | null) {
+    return this.#needClient().taskConflictResolution(selection, path, approved);
+  }
+
   taskPullRequestText(selection: TaskCheckoutSelection, base: string) {
     return this.#needClient().taskPullRequestText(selection, base);
   }

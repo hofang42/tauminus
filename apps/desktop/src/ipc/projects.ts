@@ -81,6 +81,16 @@ export interface ProjectsClient {
     page: number,
   ): Promise<[[string, string][], boolean]>;
   taskWorktrees(id: string): Promise<TaskWorktreeView[]>;
+  taskBranchAction(
+    selection: TaskCheckoutSelection,
+    destination: string | null,
+    approved: string | null,
+  ): Promise<string>;
+  taskConflictResolution(
+    selection: TaskCheckoutSelection,
+    path: string,
+    approved: string | null,
+  ): Promise<string>;
   taskPullRequestText(selection: TaskCheckoutSelection, base: string): Promise<string>;
   taskReviewFeedback(selection: TaskCheckoutSelection, head: string, pr: string): Promise<string>;
   taskPortInUse(selection: TaskCheckoutSelection, port: number): Promise<boolean>;
@@ -174,6 +184,10 @@ export const tauriProjects: ProjectsClient = {
   githubIssues: (id, expectedPath, page) =>
     unwrap(commands.projectGithubIssues(id, expectedPath, page)),
   taskWorktrees: (id) => unwrap(commands.projectTaskWorktrees(id)),
+  taskBranchAction: (selection, destination, approved) =>
+    unwrap(commands.projectTaskBranchAction(selection, destination, approved)),
+  taskConflictResolution: (selection, path, approved) =>
+    unwrap(commands.projectTaskConflictResolution(selection, path, approved)),
   taskPullRequestText: (selection, base) =>
     unwrap(commands.projectTaskPullRequestText(selection, base)),
   taskPortInUse: (selection, port) => unwrap(commands.projectTaskPortInUse(selection, port)),

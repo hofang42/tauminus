@@ -29,6 +29,7 @@ use crate::ports::{
 };
 use crate::project_files::ProjectScope;
 mod pull_request;
+mod task_conflict;
 
 const SMALL_OUTPUT: usize = 16 * 1024;
 const MAX_BATCH_BYTES: usize = 6 * 1024;

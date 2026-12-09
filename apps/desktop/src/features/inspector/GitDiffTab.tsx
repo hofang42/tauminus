@@ -79,6 +79,7 @@ export function GitDiffTab({
   agentTargets,
   sendNotes,
   sendSelection,
+  onAddLineNote,
 }: {
   git: Pick<GitClient, "diff">;
   project: string;
@@ -88,6 +89,7 @@ export function GitDiffTab({
   location?: string;
   diffNotes?: DiffNotesClient | undefined;
   sendSelection?: (payload: string) => void;
+  onAddLineNote?: (anchor: DiffNoteAnchor, trigger: HTMLButtonElement) => void;
   agentTargets?: (() => readonly ProjectAgentTarget[]) | undefined;
   sendNotes?:
     | ((
@@ -278,9 +280,9 @@ export function GitDiffTab({
     if (!el || content?.kind !== "patch" || wide === undefined) return undefined;
     const cancel = new AbortController();
     const mountOptions =
-      diffNotes || canSendSelection
+      diffNotes || canSendSelection || onAddLineNote
         ? {
-            onAddNote: diffNotes ? startNote : undefined,
+            onAddNote: onAddLineNote ?? (diffNotes ? startNote : undefined),
             onSelectRange: setSelectedRange,
           }
         : undefined;
@@ -293,7 +295,7 @@ export function GitDiffTab({
       cancel.abort();
       el.replaceChildren();
     };
-  }, [content, diffNotes, path, startNote, wide, canSendSelection]);
+  }, [content, diffNotes, path, startNote, wide, canSendSelection, onAddLineNote]);
 
   const stats = content && "stats" in content ? content.stats : undefined;
   const currentFileNotes = notes.filter((note) => note.path === path);
