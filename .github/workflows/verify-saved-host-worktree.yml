@@ -17,13 +17,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 06707943f720d8e40ca874009af69fd02d9b9610
+          ref: f2cb9947333d148a51dd008998437184851246ca
           persist-credentials: false
       - name: Set up OpenSSH and desktop libraries
         run: |
-          test "$(git rev-parse HEAD)" = '06707943f720d8e40ca874009af69fd02d9b9610'
+          test "$(git rev-parse HEAD)" = 'f2cb9947333d148a51dd008998437184851246ca'
           sudo apt-get update
-          sudo apt-get install -y openssh-server libudev-dev libssl-dev zlib1g-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth
+          sudo apt-get install -y tmux openssh-server libudev-dev libssl-dev zlib1g-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth
           sudo mkdir -p /run/sshd
           mkdir -p apps/desktop/dist
           rustc -V
@@ -39,7 +39,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- project_worktree_setup project_task_worktree_creates export_typescript_bindings | tee "$RUNNER_TEMP/desktop.log"
+          xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- selected_task_agent project_worktree_setup project_task_worktree_creates the_foreground_command_uses_the_supervised_policy_for_the_host_family export_typescript_bindings | tee "$RUNNER_TEMP/desktop.log"
           grep -F 'project_worktree_setup_runs_only_the_reviewed_commands_in_the_new_checkout ... ok' "$RUNNER_TEMP/desktop.log"
           grep -F 'export_typescript_bindings ... ok' "$RUNNER_TEMP/desktop.log"
+          grep -F 'selected_task_agent_runs_once_in_the_registered_checkout_and_refuses_a_replacement ... ok' "$RUNNER_TEMP/desktop.log"
           git diff --exit-code -- apps/desktop/src/ipc/bindings.ts
