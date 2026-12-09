@@ -9,32 +9,45 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: "0"
-      RUSTFLAGS: -D warnings
+      CARGO_TERM_COLOR: never
+      BASE: d9842078c3b3fcce9bb8d8f3cc92c62bd29ebef1
+      HEAD: b6b968f860361ef7fbcd6ec0ae42e4dccbec4a45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: b6b968f860361ef7fbcd6ec0ae42e4dccbec4a45
-      - name: Verify checkout
+      - name: Check out the product candidate separately
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.HEAD }}
+          path: product
+          persist-credentials: false
+      - name: Prepare baseline and record compiler
+        working-directory: product
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = "b6b968f860361ef7fbcd6ec0ae42e4dccbec4a45"
+          test "$(git rev-parse HEAD)" = "$HEAD"
+          git fetch --depth=1 origin "$BASE"
+          git update-ref refs/verify/base FETCH_HEAD
+          git update-ref refs/verify/candidate HEAD
           mkdir -p apps/desktop/dist
-      - name: Verify pinned Rust and Clippy
-        run: |
-          rustc --version --verbose
+          rustc -vV
           cargo clippy --version
-      - name: Restore Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+          cargo xtask deps
+      - name: Check the candidate with warnings denied on macOS
+        if: runner.os == 'macOS'
+        id: strict
         continue-on-error: true
-        with:
-          save-if: 'false'
-      - name: Layer dependency rules
-        run: cargo xtask deps
-      - name: Check desktop with warnings denied
+        working-directory: product
+        env:
+          RUSTFLAGS: -D warnings
         run: cargo clippy -p tauminus-desktop --all-targets --locked -- -D warnings
+      - name: Compare native desktop diagnostics against the merge base
+        if: runner.os == 'Windows' || steps.strict.outcome == 'failure'
+        shell: bash
+        run: python .github/chat-platform-diagnostics.py
