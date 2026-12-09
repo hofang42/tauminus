@@ -17,11 +17,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: f2cb9947333d148a51dd008998437184851246ca
+          ref: 82c235c307509831456042eff2d23a2c5015a5cf
           persist-credentials: false
       - name: Set up OpenSSH and desktop libraries
         run: |
-          test "$(git rev-parse HEAD)" = 'f2cb9947333d148a51dd008998437184851246ca'
+          test "$(git rev-parse HEAD)" = '82c235c307509831456042eff2d23a2c5015a5cf'
           sudo apt-get update
           sudo apt-get install -y tmux openssh-server libudev-dev libssl-dev zlib1g-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth
           sudo mkdir -p /run/sshd
