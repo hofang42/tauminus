@@ -308,7 +308,6 @@ pub(crate) async fn transfer_pick<R: tauri::Runtime>(
 /// Queues a local file through the same anchored reader used for project downloads.
 #[tauri::command]
 #[specta::specta]
-#[expect(clippy::needless_pass_by_value, reason = "Tauri injects command state")]
 pub(crate) fn transfer_local(
     files: State<'_, Arc<Files>>,
     project_files: State<'_, Arc<ProjectFiles>>,

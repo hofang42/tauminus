@@ -314,20 +314,25 @@ fn sftp_failed(error: SftpError) -> CommandError {
 /// any question on `on_prompt`.
 #[tauri::command]
 #[specta::specta]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Tauri injects the five services alongside the host and its two event channels"
-)]
-pub(crate) async fn sftp_open(
-    hosts: State<'_, crate::hosts::Hosts>,
-    vault: State<'_, Arc<tauminus_app::vault::Vault>>,
-    gate: State<'_, crate::sync::Gate>,
+pub(crate) async fn sftp_open<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     broker: State<'_, Arc<PromptBroker>>,
     files: State<'_, Arc<Files>>,
     host: String,
     on_prompt: Channel<PromptRequest>,
     on_closed: Channel<()>,
 ) -> Result<SftpHandle, CommandError> {
+    use tauri::Manager;
+
+    let hosts = app
+        .try_state::<crate::hosts::Hosts>()
+        .ok_or_else(|| CommandError::new(ErrorCode::Internal, "Host inventory is unavailable"))?;
+    let vault = app
+        .try_state::<Arc<tauminus_app::vault::Vault>>()
+        .ok_or_else(|| CommandError::new(ErrorCode::Internal, "Vault is unavailable"))?;
+    let gate = app.try_state::<crate::sync::Gate>().ok_or_else(|| {
+        CommandError::new(ErrorCode::Internal, "Host review state is unavailable")
+    })?;
     let login = crate::ssh::login(&hosts, &vault, &gate, &host).await?;
     let prompter = crate::ssh::prompter(&broker, on_prompt);
     let notify = Box::new(move || {

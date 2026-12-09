@@ -255,7 +255,7 @@ macro_rules! registered_commands {
             preview::preview_reload,
             preview::preview_place,
             preview::preview_close,
-            files::sftp_open,
+            files::sftp_open::<tauri::Wry>,
             files::sftp_close,
             files::sftp_list,
             files::sftp_change,
