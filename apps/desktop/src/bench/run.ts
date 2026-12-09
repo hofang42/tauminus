@@ -745,11 +745,42 @@ export async function finishBenchmark(
     const { editorBenchmark } = await import("./editor.tsx");
     const slot = quiet.terminal.element;
     if (!slot) throw new Error("The editor benchmark needs a visible terminal");
-    editor = await editorBenchmark(shell, slot, neighbour, async () => {
-      type(neighbour, "xtask flood text 100 editor");
-      if (!(await waitFor(() => floodFinished(neighbour, "editor"), 300_000)))
-        throw new Error("The editor's 100 MiB flood did not finish");
-    });
+    // Compare receiver-preserving treatments in reverse order on the same native release.
+    // The existing editor benchmark owns the 100 inputs, after-frame text and PTY checks.
+    const trials = [];
+    const original = slot.style.visibility;
+    for (const [index, treatment] of [
+      "baseline", "veil", "editor-layer", "covered", "covered", "editor-layer", "veil", "baseline",
+    ].entries()) {
+      const style = document.createElement("style");
+      if (treatment === "veil") {
+        style.textContent = `
+          .pane-dim .terminal-host { opacity: 1; position: relative; }
+          .pane-dim .terminal-host::after {
+            content: ""; position: absolute; inset: 0; pointer-events: none;
+            background: var(--terminal-background); opacity: .38;
+          }`;
+      } else if (treatment === "editor-layer") {
+        style.textContent = ".tm-editor-text { will-change: transform; }";
+      }
+      document.head.append(style);
+      if (treatment === "covered") slot.style.visibility = "hidden";
+      try {
+        const marker = "win224-" + index;
+        const result = await editorBenchmark(shell, slot, neighbour, async () => {
+          type(neighbour, "xtask flood text 100 " + marker);
+          if (!(await waitFor(() => floodFinished(neighbour, marker), 300_000)))
+            throw new Error("The 100 MiB flood did not finish: " + marker);
+        }, false);
+        if (result.errors.length || result.keys?.n !== 100)
+          throw new Error("Incomplete editor trial " + index + ": " + result.errors.join(", "));
+        trials.push({ treatment, ...result });
+      } finally {
+        slot.style.visibility = original;
+        style.remove();
+      }
+    }
+    editor = { ...trials[0], trials };
   } catch (error) {
     editor = { error: error instanceof Error ? error.message : String(error) };
   }
