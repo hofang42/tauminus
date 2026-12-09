@@ -1609,7 +1609,7 @@ pub(crate) struct AgentRowView {
     pub(crate) confirmed_ms: f64,
     pub(crate) attached: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) orchestration_stream: Option<crate::ipc::SessionHandle>,
+    pub(crate) orchestration_stream: Option<SessionHandle>,
     /// A Completed or Failed result this device has not shown.
     pub(crate) unseen: bool,
     /// Present for a result the phone has not shown.
@@ -1688,7 +1688,7 @@ impl From<&AgentRow> for AgentRowView {
             attached: row.attached.is_some(),
             orchestration_stream: row
                 .orchestration_stream
-                .and_then(|s| crate::ipc::SessionHandle::try_from(s).ok()),
+                .and_then(|s| SessionHandle::try_from(s).ok()),
             unseen: row.unseen,
             phone_unseen: row.phone_unseen.then_some(true),
             cancel_report: row.cancel_report,

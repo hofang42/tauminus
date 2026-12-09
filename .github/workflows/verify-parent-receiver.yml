@@ -39,11 +39,14 @@ jobs:
           TAUMINUS_TEST_WORKER_BINARY="$PWD/target/debug/tauminus" xvfb-run --auto-servernum cargo test --locked -p tauminus-desktop --lib orchestration_foreground_command -- --test-threads=1 --nocapture
           cargo xtask bindings
           git diff -- apps/desktop/src/ipc/bindings.ts
+      - name: Clippy for the receiver and its native dependencies
+        run: cargo clippy --locked -p tauminus-pty -p tauminus-app -p tauminus-cli -p tauminus-desktop --all-targets -- -D warnings
       - name: Export exact formatted source and bindings
         if: always()
         run: |
           git status --short
           cargo fmt --all
+          rustfmt --edition 2024 crates/tauminus-app/src/agents/orchestration_tests.rs apps/desktop/src-tauri/src/agents/plain/orchestration_tests.rs
 
           git diff --binary > "$RUNNER_TEMP/receiver-generated.patch"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

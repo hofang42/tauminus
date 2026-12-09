@@ -159,18 +159,32 @@ impl Projects {
     /// Create a distinct checkout from the same declaration that was authorized when the run
     /// opened. An updated declaration requires a new opt-in. A failed setup preserves its checkout.
     pub async fn create_for_run(
-        &self, id: &ProjectId, expected_path: &str, name: &str,
-        approved: &(String, Vec<Vec<String>>), authority: std::sync::Arc<dyn super::TaskRunAuthority>,
+        &self,
+        id: &ProjectId,
+        expected_path: &str,
+        name: &str,
+        approved: &(String, Vec<Vec<String>>),
+        authority: std::sync::Arc<dyn super::TaskRunAuthority>,
     ) -> Result<(TaskWorktree, Result<(), String>), TaskWorktreeError> {
         let declared = self.setup_declaration(id, expected_path).await?;
         if declared.invalid || declared.identity != approved.0 || declared.commands != approved.1 {
             return Err(TaskWorktreeError::SetupChanged);
         }
-        let tree = self.create_task_worktree_checked(id, expected_path, name, None, &declared.pins, Some(std::sync::Arc::clone(&authority))).await?;
+        let tree = self
+            .create_task_worktree_checked(
+                id,
+                expected_path,
+                name,
+                None,
+                &declared.pins,
+                Some(std::sync::Arc::clone(&authority)),
+            )
+            .await?;
         let setup = if declared.commands.is_empty() {
             Ok(())
         } else {
-            self.setup_new_checkout(id, expected_path, &tree, &declared, Some(authority)).await
+            self.setup_new_checkout(id, expected_path, &tree, &declared, Some(authority))
+                .await
         };
         Ok((tree, setup))
     }
@@ -233,7 +247,9 @@ impl Projects {
                             TaskWorktreeError::ProjectChanged.to_string(),
                         ));
                     }
-                    if let Some(authority) = authority { authority.check()?; }
+                    if let Some(authority) = authority {
+                        authority.check()?;
+                    }
                     Ok(guard)
                 })
             });

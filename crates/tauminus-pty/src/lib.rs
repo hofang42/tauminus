@@ -151,7 +151,9 @@ impl PtyLauncher for NativePtyLauncher {
             .spawn(move || {
                 let (code, _reaped) = process::wait_for_exit(child, &guard);
                 #[cfg(target_os = "linux")]
-                if _reaped { reaped_tx.send_replace(true); }
+                if _reaped {
+                    reaped_tx.send_replace(true);
+                }
                 let _ = reader_done_rx.recv_timeout(EXIT_DRAIN);
                 let _ = events_tx.blocking_send(TerminalEvent::Exited { code });
             })?;
@@ -209,7 +211,9 @@ impl PtyTerminator {
 
 impl Terminator for PtyTerminator {
     #[cfg(target_os = "linux")]
-    fn reaped(&self) -> Option<tokio::sync::watch::Receiver<bool>> { Some(self.reaped.clone()) }
+    fn reaped(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        Some(self.reaped.clone())
+    }
     #[cfg(target_os = "linux")]
     fn local_run_peer(&self) -> Option<Arc<dyn tauminus_app::ports::LocalRunPeer>> {
         if !run_peer::supported() {

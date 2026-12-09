@@ -269,7 +269,10 @@ pub(crate) async fn agent_open_plain(
                 "This host has no authenticated foreground worker channel.",
             ));
         }
-        let projects = agents.projects.as_deref().ok_or_else(|| launch_error("Saved projects are unavailable."))?;
+        let projects = agents
+            .projects
+            .as_deref()
+            .ok_or_else(|| launch_error("Saved projects are unavailable."))?;
         let project = request
             .project
             .as_ref()
@@ -282,21 +285,28 @@ pub(crate) async fn agent_open_plain(
             .ok_or_else(|| launch_error("The launch adapter cannot verify this agent's mode."))?;
         #[cfg(target_os = "linux")]
         {
-            let (identity, commands) = projects.worktree_setup(project, folder).await.map_err(launch_error)?;
-            let commands = commands.ok_or_else(|| launch_error("The project setup configuration is invalid."))?;
-            if !commands.is_empty() && !agents.consent.approve_setup(folder.to_owned(), commands.clone()).await {
-                return Err(launch_error("The project setup commands were not approved."));
+            let (identity, commands) = projects
+                .worktree_setup(project, folder)
+                .await
+                .map_err(launch_error)?;
+            let commands = commands
+                .ok_or_else(|| launch_error("The project setup configuration is invalid."))?;
+            if !commands.is_empty()
+                && !agents
+                    .consent
+                    .approve_setup(folder.to_owned(), commands.clone())
+                    .await
+            {
+                return Err(launch_error(
+                    "The project setup commands were not approved.",
+                ));
             }
             approved_setup = Some((identity, commands));
         }
-        let saved = tauminus_app::agents::orchestration::RunProject::hold(
-            projects,
-            project,
-            &host,
-            folder,
-        )
-        .await
-        .map_err(launch_error)?;
+        let saved =
+            tauminus_app::agents::orchestration::RunProject::hold(projects, project, &host, folder)
+                .await
+                .map_err(launch_error)?;
         native_parent = Some((saved, mode));
     }
     #[cfg(target_os = "linux")]
@@ -388,7 +398,8 @@ pub(crate) async fn agent_open_plain(
     {
         let worker = orchestration::WorkerLauncher {
             projects: Arc::clone(projects),
-            approved_setup: approved_setup.ok_or_else(|| launch_error("The saved project was not verified."))?,
+            approved_setup: approved_setup
+                .ok_or_else(|| launch_error("The saved project was not verified."))?,
             shells: shells.inner().clone(),
             sessions: Arc::clone(sessions.inner()),
             agents: Arc::clone(&agents.sessions),

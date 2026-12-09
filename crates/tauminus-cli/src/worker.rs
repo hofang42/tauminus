@@ -9,18 +9,44 @@ pub fn worker_command(args: &[String]) -> std::io::Result<String> {
     use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
-    let task = |name: &str| !name.is_empty() && name.len() <= 64 && name.as_bytes()[0].is_ascii_alphanumeric()
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-'|b'_'));
-    let known = |cli: &str| matches!(cli,"claude-code"|"codex"|"opencode"|"gemini-cli");
+    let task = |name: &str| {
+        !name.is_empty()
+            && name.len() <= 64
+            && name.as_bytes()[0].is_ascii_alphanumeric()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    };
+    let known = |cli: &str| matches!(cli, "claude-code" | "codex" | "opencode" | "gemini-cli");
     let request = match args {
-        [worker, fan_out, count, prompt] if worker == "worker" && fan_out == "fan-out" && matches!(count.as_str(),"2"|"3"|"4")
-            && !prompt.trim().is_empty() && prompt.len() <= 4096 && !prompt.chars().any(char::is_control) =>
-                format!("fan-out {count}\n{prompt}\n"),
+        [worker, fan_out, count, prompt]
+            if worker == "worker"
+                && fan_out == "fan-out"
+                && matches!(count.as_str(), "2" | "3" | "4")
+                && !prompt.trim().is_empty()
+                && prompt.len() <= 4096
+                && !prompt.chars().any(char::is_control) =>
+        {
+            format!("fan-out {count}\n{prompt}\n")
+        }
         [worker, status] if worker == "worker" && status == "status" => "status\n".to_owned(),
-        [worktree, create, name] if worktree == "task" && create == "create" && task(name) => format!("create {name}\n"),
-        [worker,start,cli] if worker == "worker" && start == "start" && known(cli) => format!("start {cli}\n"),
-        [worker,start,cli,name] if worker == "worker" && start == "start" && known(cli) && task(name) => format!("start {cli} {name}\n"),
-        _ => return Err(Error::new(ErrorKind::InvalidInput,"usage: tauminus task create <name> | tauminus worker status | tauminus worker start <agent> [new-task-name] | tauminus worker fan-out <2-4> <prompt>")),
+        [worktree, create, name] if worktree == "task" && create == "create" && task(name) => {
+            format!("create {name}\n")
+        }
+        [worker, start, cli] if worker == "worker" && start == "start" && known(cli) => {
+            format!("start {cli}\n")
+        }
+        [worker, start, cli, name]
+            if worker == "worker" && start == "start" && known(cli) && task(name) =>
+        {
+            format!("start {cli} {name}\n")
+        }
+        _ => {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "usage: tauminus task create <name> | tauminus worker status | tauminus worker start <agent> [new-task-name] | tauminus worker fan-out <2-4> <prompt>",
+            ));
+        }
     };
     let address = std::env::var_os("TAUMINUS_PARENT_SOCKET")
         .ok_or_else(|| Error::other("This run has no orchestration channel."))?;

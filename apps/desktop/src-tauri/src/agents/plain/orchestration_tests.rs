@@ -25,15 +25,29 @@ fn parent_cli() {
     };
     let name = report.to_str().unwrap();
     let args = match name {
-        "task-only" => vec!["task".into(), "create".into(), name.into()],
-        "fanout" => vec!["worker".into(), "fan-out".into(), "2".into(), "--model literal prompt with spaces".into()],
+        "task-only" | "task-at-limit" => vec!["task".into(), "create".into(), name.into()],
+        "missing-cli" => vec!["worker".into(), "start".into(), "claude".into(), name.into()],
+        "fanout" => vec![
+            "worker".into(),
+            "fan-out".into(),
+            "2".into(),
+            "--model literal prompt with spaces".into(),
+        ],
         "exit-status" => vec!["worker".into(), "status".into()],
         _ => vec!["worker".into(), "start".into(), "codex".into(), name.into()],
     };
     let result = if let Some(bin) = std::env::var_os("TAUMINUS_TEST_WORKER_BINARY") {
-        let out = std::process::Command::new(bin).args(&args).output().unwrap();
-        if out.status.success() { Ok(String::from_utf8(out.stdout).unwrap()) }
-        else { Err(std::io::Error::other(String::from_utf8(out.stderr).unwrap())) }
+        let out = std::process::Command::new(bin)
+            .args(&args)
+            .output()
+            .unwrap();
+        if out.status.success() {
+            Ok(String::from_utf8(out.stdout).unwrap())
+        } else {
+            Err(std::io::Error::other(
+                String::from_utf8(out.stderr).unwrap(),
+            ))
+        }
     } else {
         tauminus_cli::worker_command(&args)
     };
@@ -69,9 +83,34 @@ fn orchestration_foreground_command_starts_one_scoped_worker_and_revokes_the_liv
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("repo");
     fs::create_dir(&root).unwrap();
-    for args in [vec!["init","--quiet"], vec!["-c","user.email=test@localhost","-c","user.name=Test","commit","--allow-empty","--quiet","-m","seed"],
-        vec!["config","--local","tauminus.worktreeSetup",r#"["/usr/bin/touch","setup-observed"]"#]] {
-        assert!(std::process::Command::new("git").args(args).current_dir(&root).status().unwrap().success());
+    for args in [
+        vec!["init", "--quiet"],
+        vec![
+            "-c",
+            "user.email=test@localhost",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "seed",
+        ],
+        vec![
+            "config",
+            "--local",
+            "tauminus.worktreeSetup",
+            r#"["/usr/bin/touch","setup-observed"]"#,
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
     }
     let helper = directory.path().join("benign-helper");
     let test_bin = posix_literal(std::env::current_exe().unwrap().to_str().unwrap());
@@ -87,7 +126,7 @@ elif [ -f finish-parent ]; then
   while [ ! -f allow-exit ]; do sleep 0.02; done
 else
   printf '%s\n' "$TAUMINUS_PARENT_SOCKET" > endpoint
-  for name in replacement task-only first second third fourth fifth after fanout changed revoked; do
+  for name in replacement missing-cli task-only first second third fourth task-at-limit fifth after fanout changed revoked; do
     while [ ! -f "allow-$name" ]; do sleep 0.02; done
     TAUMINUS_WORKER_TEST_REPORT="$name" {test_bin} --exact agents::plain::orchestration_tests::parent_cli
   done
@@ -97,9 +136,17 @@ fi
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
     struct SetupConsent;
     impl crate::agents::FullAccessConsent for SetupConsent {
-        fn approve(&self, _: String) -> BoxFuture<'_, bool> { Box::pin(async {false}) }
+        fn approve(&self, _: String) -> BoxFuture<'_, bool> {
+            Box::pin(async { false })
+        }
         fn approve_setup(&self, _: String, commands: Vec<Vec<String>>) -> BoxFuture<'_, bool> {
-            Box::pin(async move { commands == vec![vec!["/usr/bin/touch".to_string(), "setup-observed".to_string()]] })
+            Box::pin(async move {
+                commands
+                    == vec![vec![
+                        "/usr/bin/touch".to_string(),
+                        "setup-observed".to_string(),
+                    ]]
+            })
         }
     }
     let builder = tauri::test::mock_builder()
@@ -178,77 +225,187 @@ fi
         fs::write(root.join(format!("allow-{name}")), []).unwrap();
         observed(&root.join(name))
     };
+    assert!(run("missing-cli").starts_with("refused "));
+    assert!(!directory_of("missing-cli").exists());
     assert_eq!(run("task-only"), "ok task/task-only\n");
     assert!(directory_of("task-only").join("setup-observed").is_file());
     for name in ["first", "second", "third", "fourth"] {
         assert_eq!(run(name), format!("ok task/{name}\n"));
         assert!(directory_of(name).join("setup-observed").is_file());
     }
+    assert_eq!(run("task-at-limit"), "ok task/task-at-limit\n");
+    assert!(directory_of("task-at-limit").join("setup-observed").is_file());
     let fifth = run("fifth");
-    assert!(fifth.starts_with("refused ") && fifth.contains("limit"), "{fifth}");
+    assert!(
+        fifth.starts_with("refused ") && fifth.contains("limit"),
+        "{fifth}"
+    );
     assert!(!directory_of("fifth").exists());
     let sessions = app.state::<Arc<tauminus_app::SessionManager>>();
     let agents = app.state::<super::AgentsState>();
-    let workers: Vec<_> = agents.sessions.rows().into_iter().filter(|row| row.orchestration_stream.is_none()).collect();
+    let workers: Vec<_> = agents
+        .sessions
+        .rows()
+        .into_iter()
+        .filter(|row| row.orchestration_stream.is_none())
+        .collect();
     assert_eq!(workers.len(), 4);
     for worker in &workers {
         assert_eq!(worker.key.host, HostRef::Local);
-        assert_eq!(worker.project.as_ref().map(|id| id.as_str()), project["id"].as_str());
-        assert_eq!(worker.launch_mode, Some(tauminus_domain::agent_launch::AgentMode::Supervised));
+        assert_eq!(
+            worker.project.as_ref().map(|id| id.as_str()),
+            project["id"].as_str()
+        );
+        assert_eq!(
+            worker.launch_mode,
+            Some(tauminus_domain::agent_launch::AgentMode::Supervised)
+        );
     }
     let stream = workers[0].attached.unwrap();
     sessions.close(stream).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while agents.sessions.rows().iter().any(|row| row.attached == Some(stream)) {
-        assert!(Instant::now() < deadline); std::thread::sleep(Duration::from_millis(20));
+    while agents
+        .sessions
+        .rows()
+        .iter()
+        .any(|row| row.attached == Some(stream))
+    {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(run("after"), "ok task/after\n");
     let deadline = Instant::now() + Duration::from_secs(10);
     let folders = loop {
         let folders = observed(&directory.path().join("worker-folders"));
-        if folders.lines().count() == 5 { break folders; }
-        assert!(Instant::now() < deadline, "missing worker output: {folders:?}");
+        if folders.lines().count() == 5 {
+            break folders;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "missing worker output: {folders:?}"
+        );
         std::thread::sleep(Duration::from_millis(20));
     };
-    let actual = folders.lines().map(PathBuf::from).collect::<std::collections::BTreeSet<_>>();
-    let expected: std::collections::BTreeSet<PathBuf> = ["first","second","third","fourth","after"].map(directory_of).into_iter().collect();
+    let actual = folders
+        .lines()
+        .map(PathBuf::from)
+        .collect::<std::collections::BTreeSet<_>>();
+    let expected: std::collections::BTreeSet<PathBuf> =
+        ["first", "second", "third", "fourth", "after"]
+            .map(directory_of)
+            .into_iter()
+            .collect();
     assert_eq!(actual, expected);
-    let running: Vec<_> = agents.sessions.rows().into_iter().filter(|row| row.orchestration_stream.is_none()).filter_map(|row| row.attached).collect();
-    assert_eq!(running.len(),4);
-    for stream in &running { sessions.close(*stream).unwrap(); }
-    let deadline = Instant::now()+Duration::from_secs(10);
-    while agents.sessions.rows().iter().any(|row| row.attached.is_some_and(|id| running.contains(&id))) {
-        assert!(Instant::now() < deadline); std::thread::sleep(Duration::from_millis(20));
+    let running: Vec<_> = agents
+        .sessions
+        .rows()
+        .into_iter()
+        .filter(|row| row.orchestration_stream.is_none())
+        .filter_map(|row| row.attached)
+        .collect();
+    assert_eq!(running.len(), 4);
+    for stream in &running {
+        sessions.close(*stream).unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while agents
+        .sessions
+        .rows()
+        .iter()
+        .any(|row| row.attached.is_some_and(|id| running.contains(&id)))
+    {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
     }
     let fanned = run("fanout");
-    let names: Vec<_> = fanned.strip_prefix("ok ").expect(&fanned).split_whitespace().map(|branch| branch.strip_prefix("task/").unwrap()).collect();
-    assert_eq!(names.len(),2);
-    assert_ne!(names[0],names[1]);
+    let names: Vec<_> = fanned
+        .strip_prefix("ok ")
+        .expect(&fanned)
+        .split_whitespace()
+        .map(|branch| branch.strip_prefix("task/").unwrap())
+        .collect();
+    assert_eq!(names.len(), 2);
+    assert_ne!(names[0], names[1]);
     for name in names {
         let args = observed(&directory_of(name).join("worker-arguments"));
-        assert!(args.lines().any(|line| line == "--model literal prompt with spaces"), "{args:?}");
+        assert!(
+            args.lines()
+                .any(|line| line == "--model literal prompt with spaces"),
+            "{args:?}"
+        );
     }
-    assert!(std::process::Command::new("git").args(["config","--local","tauminus.worktreeSetup",r#"["/usr/bin/touch","changed-command-ran"]"#]).current_dir(&root).status().unwrap().success());
+    assert!(
+        std::process::Command::new("git")
+            .args([
+                "config",
+                "--local",
+                "tauminus.worktreeSetup",
+                r#"["/usr/bin/touch","changed-command-ran"]"#
+            ])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success()
+    );
     assert!(run("changed").starts_with("refused "));
     assert!(!directory_of("changed").exists());
 
-    assert_eq!(call(&app, "agent_revoke_orchestration", json!({"session": opened["session"]})).unwrap(), true);
-    assert_eq!(call(&app, "agent_revoke_orchestration", json!({"session": opened["session"]})).unwrap(), false);
+    assert_eq!(
+        call(
+            &app,
+            "agent_revoke_orchestration",
+            json!({"session": opened["session"]})
+        )
+        .unwrap(),
+        true
+    );
+    assert_eq!(
+        call(
+            &app,
+            "agent_revoke_orchestration",
+            json!({"session": opened["session"]})
+        )
+        .unwrap(),
+        false
+    );
     assert!(run("revoked").starts_with("refused "));
     assert!(!directory_of("revoked").exists());
-    assert!(std::process::Command::new("git").args(["config","--local","tauminus.worktreeSetup",r#"["/usr/bin/touch","setup-observed"]"#]).current_dir(&root).status().unwrap().success());
+    assert!(
+        std::process::Command::new("git")
+            .args([
+                "config",
+                "--local",
+                "tauminus.worktreeSetup",
+                r#"["/usr/bin/touch","setup-observed"]"#
+            ])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success()
+    );
     fs::write(root.join("finish-parent"), []).unwrap();
     let exited = call(&app, "agent_open_plain", args(root.to_str().unwrap())).unwrap();
     let exit_address = observed(&root.join("exit-endpoint"));
     assert!(observed(&root.join("exit-status")).starts_with("ok "));
     fs::write(root.join("allow-exit"), []).unwrap();
-    let deadline = Instant::now()+Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while Path::new(exit_address.trim()).exists() {
-        assert!(Instant::now()<deadline, "completed parent retained its channel");
+        assert!(
+            Instant::now() < deadline,
+            "completed parent retained its channel"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(std::os::unix::net::UnixStream::connect(exit_address.trim()).is_err());
-    assert_eq!(call(&app, "agent_revoke_orchestration",json!({"session":exited["session"]})).unwrap(),false);
+    assert_eq!(
+        call(
+            &app,
+            "agent_revoke_orchestration",
+            json!({"session":exited["session"]})
+        )
+        .unwrap(),
+        false
+    );
     for row in agents.sessions.rows() {
         if let Some(id) = row.attached {
             let _ = sessions.close(id);

@@ -96,7 +96,10 @@ impl Registry {
 
     pub(super) fn worker_exited(&mut self, stream: SessionId, native_exit: bool) {
         if let Some(key) = self.workers.get(&stream)
-            && self.slots.get(key).is_some_and(|slot| slot.stream == Some(stream) && slot.native_exit == native_exit)
+            && self
+                .slots
+                .get(key)
+                .is_some_and(|slot| slot.stream == Some(stream) && slot.native_exit == native_exit)
         {
             self.slots.remove(key);
             self.workers.remove(&stream);
@@ -173,22 +176,41 @@ impl RunProject {
         if project.is_home() {
             return Err(GrantError::Project);
         }
-        let (writers, saved) = projects.hold_run_project(project).await.map_err(|_| GrantError::Project)?;
+        let (writers, saved) = projects
+            .hold_run_project(project)
+            .await
+            .map_err(|_| GrantError::Project)?;
         Self::from_saved(project, host, folder, writers, saved)
     }
 
     /// The checkout resolver holds the project-file writer exclusion through PTY launch.
     pub fn hold_checkout(
-        checkout: crate::TaskCheckout, project: &ProjectId, host: &HostRef, folder: &str,
+        checkout: crate::TaskCheckout,
+        project: &ProjectId,
+        host: &HostRef,
+        folder: &str,
     ) -> Result<Self, GrantError> {
-        if checkout.project_id() != project || checkout.parent_host() != host || checkout.parent_folder() != folder {
+        if checkout.project_id() != project
+            || checkout.parent_host() != host
+            || checkout.parent_folder() != folder
+        {
             return Err(GrantError::Project);
         }
-        Ok(Self { project: project.clone(), host: host.clone(), folder: folder.to_owned(), _writers: Box::new(checkout) })
+        Ok(Self {
+            project: project.clone(),
+            host: host.clone(),
+            folder: folder.to_owned(),
+            _writers: Box::new(checkout),
+        })
     }
 
-    fn from_saved(project: &ProjectId, host: &HostRef, folder: &str, writers: StoreLock,
-        saved: Option<tauminus_domain::Project>) -> Result<Self, GrantError> {
+    fn from_saved(
+        project: &ProjectId,
+        host: &HostRef,
+        folder: &str,
+        writers: StoreLock,
+        saved: Option<tauminus_domain::Project>,
+    ) -> Result<Self, GrantError> {
         let saved = saved
             .filter(|p| &p.id == project && &p.host == host && p.path.as_str() == folder)
             .ok_or(GrantError::Project)?;
@@ -370,7 +392,8 @@ impl RunGrant {
                 reservation: Arc::clone(&reservation),
                 parent: Arc::clone(&self.parent),
                 admitted: false,
-                stream: None, native_exit: false,
+                stream: None,
+                native_exit: false,
             },
         );
         Ok(WorkerReservation {
@@ -404,7 +427,9 @@ impl WorkerReservation {
     /// use this proof to mint a grant or reserve more workers.
     pub fn authority(&self) -> ReservationAuthority {
         ReservationAuthority {
-            book: self.book.clone(), parent: Arc::clone(&self.parent), child: self.child.clone(),
+            book: self.book.clone(),
+            parent: Arc::clone(&self.parent),
+            child: self.child.clone(),
             reservation: Arc::clone(&self.reservation),
         }
     }
@@ -475,10 +500,18 @@ pub struct ReservationAuthority {
 
 impl ReservationAuthority {
     pub fn authorized(&self) -> bool {
-        let Some(book) = self.book.upgrade() else { return false };
+        let Some(book) = self.book.upgrade() else {
+            return false;
+        };
         let book = book.lock().unwrap_or_else(PoisonError::into_inner);
-        active(&book, &self.parent) && book.orchestration.slots.get(&self.child).is_some_and(|slot|
-            !slot.admitted && Arc::ptr_eq(&slot.reservation, &self.reservation))
+        active(&book, &self.parent)
+            && book
+                .orchestration
+                .slots
+                .get(&self.child)
+                .is_some_and(|slot| {
+                    !slot.admitted && Arc::ptr_eq(&slot.reservation, &self.reservation)
+                })
     }
 }
 
@@ -503,19 +536,33 @@ impl AdmittedWorker {
 
     /// Only the native waiter's positive reap acknowledgement releases this slot. A closed
     /// widget or a lost output stream does not establish that the process exited.
-    pub fn bind_process(&self, stream: SessionId, handle: &super::StreamHandle,
-        mut reaped: tokio::sync::watch::Receiver<bool>) -> Result<(), GrantError> {
+    pub fn bind_process(
+        &self,
+        stream: SessionId,
+        handle: &super::StreamHandle,
+        mut reaped: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(), GrantError> {
         self.bind(stream, handle, true)?;
         let book = self.book.clone();
         tokio::spawn(async move {
-            if reaped.wait_for(|done| *done).await.is_ok() && let Some(book) = book.upgrade() {
-                book.lock().unwrap_or_else(PoisonError::into_inner).orchestration.worker_exited(stream, true);
+            if reaped.wait_for(|done| *done).await.is_ok()
+                && let Some(book) = book.upgrade()
+            {
+                book.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .orchestration
+                    .worker_exited(stream, true);
             }
         });
         Ok(())
     }
 
-    fn bind(&self, stream: SessionId, handle: &super::StreamHandle, native_exit: bool) -> Result<(), GrantError> {
+    fn bind(
+        &self,
+        stream: SessionId,
+        handle: &super::StreamHandle,
+        native_exit: bool,
+    ) -> Result<(), GrantError> {
         let book = self.book.upgrade().ok_or(GrantError::Parent)?;
         let mut book = book.lock().unwrap_or_else(PoisonError::into_inner);
         if book.orchestration.workers.contains_key(&stream) {

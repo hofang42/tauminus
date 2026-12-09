@@ -54,9 +54,15 @@ impl std::fmt::Debug for TaskCheckout {
 }
 
 impl TaskCheckout {
-    pub(crate) fn project_id(&self) -> &ProjectId { &self.project }
-    pub(crate) fn parent_host(&self) -> &HostRef { &self.scope.host }
-    pub(crate) fn parent_folder(&self) -> &str { self.parent_root.as_str() }
+    pub(crate) fn project_id(&self) -> &ProjectId {
+        &self.project
+    }
+    pub(crate) fn parent_host(&self) -> &HostRef {
+        &self.scope.host
+    }
+    pub(crate) fn parent_folder(&self) -> &str {
+        self.parent_root.as_str()
+    }
 
     pub async fn status(&self) -> Result<GitStatus, GitError> {
         let status = self
@@ -371,7 +377,8 @@ impl Projects {
             name,
             linear_project,
             origin,
-            bound.as_ref(), authority,
+            bound.as_ref(),
+            authority,
         )
         .await
     }
@@ -431,27 +438,38 @@ impl Projects {
             path: path.as_str().to_owned(),
         });
         let result = if let Some(authority) = authority {
-            let directory = origin.iter().find_map(|pin| match pin {
-                PathPin::Dir { path, id } if path == root.as_str() => Some(*id),
-                _ => None,
-            }).ok_or(TaskWorktreeError::ProjectChanged)?;
+            let directory = origin
+                .iter()
+                .find_map(|pin| match pin {
+                    PathPin::Dir { path, id } if path == root.as_str() => Some(*id),
+                    _ => None,
+                })
+                .ok_or(TaskWorktreeError::ProjectChanged)?;
             // The native adapter pins cwd through spawn. A subsequent pathname-based -C
             // would reopen the folder and lose that protection.
-            let index = request.argv.iter().position(|word| word == "-C").ok_or(TaskWorktreeError::ProjectChanged)?;
+            let index = request
+                .argv
+                .iter()
+                .position(|word| word == "-C")
+                .ok_or(TaskWorktreeError::ProjectChanged)?;
             request.argv.drain(index..index + 2);
-            let dispatch: crate::ports::LocalSetupDispatch = Box::new(move || Box::pin(async move {
-                authority.check()?;
-                Ok(Box::new(()) as crate::ports::StoreLock)
-            }));
-            bound.run_local_setup(request, root.to_string(), directory, dispatch).await
+            let dispatch: crate::ports::LocalSetupDispatch = Box::new(move || {
+                Box::pin(async move {
+                    authority.check()?;
+                    Ok(Box::new(()) as crate::ports::StoreLock)
+                })
+            });
+            bound
+                .run_local_setup(request, root.to_string(), directory, dispatch)
+                .await
         } else {
             bound.run(request).await
         };
         let output = result.map_err(|source| TaskWorktreeError::Interrupted {
-                branch: branch.clone(),
-                path: path.as_str().to_owned(),
-                source,
-            })?;
+            branch: branch.clone(),
+            path: path.as_str().to_owned(),
+            source,
+        })?;
         if let Some(source) = output.post_pin_error {
             return Err(TaskWorktreeError::Interrupted {
                 branch,
