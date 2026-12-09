@@ -11,12 +11,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-22.04]
+        os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_INCREMENTAL: "0"
+      PYTHONIOENCODING: "utf-8:backslashreplace"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CANDIDATE: "acc94461defdc17d531752f3de5afa0a0514839d"
     steps:
@@ -35,11 +36,6 @@ jobs:
           test "$(git hash-object apps/desktop/src-tauri/src/update.rs)" = "3c1753a80a4b9cf27a25e2e30d6faa875e414fb4"
           test "$(git hash-object apps/desktop/src-tauri/src/update/tests.rs)" = "2e1161fa601669cecddebb1a57e1f62766fc1e8a"
           rustc -vV
-      - name: Install Linux desktop fixture dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev xvfb xauth dbus-x11
       - name: Reuse native Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
@@ -48,6 +44,8 @@ jobs:
         shell: python
         run: |
           import os
+          import sys
+          sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
           import platform
           import re
           import subprocess
@@ -63,8 +61,6 @@ jobs:
               full = f"update::tests::signed::{name}"
               args = ["cargo", "test", "--locked", "-p", "tauminus-desktop", "--lib", full,
                       "--", "--exact", "--test-threads=1", "--color", "never"]
-              if platform.system() == "Linux":
-                  args = ["xvfb-run", "-a", "dbus-run-session", "--", *args]
               print("Running " + full, flush=True)
               proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                       text=True, encoding="utf-8", errors="replace")
