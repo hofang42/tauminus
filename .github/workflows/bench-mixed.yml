@@ -36,7 +36,7 @@ jobs:
           VITE_TAUMINUS_BENCH: "1"
         run: |
           set -eu
-          test "$(git rev-parse HEAD^)" = d70ccb41083724d4d01fb50c33562317f2b61e63
+          git fetch --no-tags --depth=1 origin d70ccb41083724d4d01fb50c33562317f2b61e63
           diag="$RUNNER_TEMP/sites"
           mkdir -p "$diag"
           cp ci/bench_{sample_alloc.c,bridge_probe.ts,row_receiver.diff,xterm_sites.py,prepare_sites.py} "$diag/"

@@ -58,7 +58,15 @@ static void sample(int group, const char *kind, size_t size) {
                 d.dli_sname?d.dli_sname:"-");
         } else len += snprintf(line+len,sizeof(line)-len," JIT/unknown");
     }
-    if (len>0 && len<(int)sizeof(line)-1) { line[len++]='\n'; (void)write(2,line,(size_t)len); }
+    if (len > 0 && len < (int)sizeof(line)-1) {
+        line[len++]='\n';
+        size_t sent=0;
+        while (sent < (size_t)len) {
+            ssize_t n=write(STDERR_FILENO, line+sent, (size_t)len-sent);
+            if (n > 0) sent+=(size_t)n;
+            else if (n == 0 || errno != EINTR) break;
+        }
+    }
     busy=0; errno=saved;
 }
 void *malloc(size_t n){ void *p=__libc_malloc(n); if(p)sample(0,"malloc",n); return p; }
