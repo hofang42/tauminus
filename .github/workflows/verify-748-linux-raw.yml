@@ -1,0 +1,90 @@
+name: Verify Raw handoff for PR 748
+on:
+  push:
+    branches: [verify/748-linux-raw-b6b968f8]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      BASE: b6b968f860361ef7fbcd6ec0ae42e4dccbec4a45
+      CANDIDATE: 6fe2a314d0f56c2d70dac9006835215f0801e373
+      CARGO_BUILD_JOBS: "3"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Prepare native fixtures
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          test "$(git rev-parse "$CANDIDATE^")" = "$BASE"
+          git worktree add --detach product "$CANDIDATE"
+          mkdir -p evidence product/apps/desktop/dist
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth
+          cd product
+          rustc -vV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: product
+          shared-key: native-chat-748
+      - name: Reproduce premature Raw return on the original peer
+        working-directory: product
+        run: |
+          set -euo pipefail
+          peer=apps/desktop/src-tauri/src/agents/chat/peer.rs
+          tests=apps/desktop/src-tauri/src/agents/chat/tests.rs
+          git restore --source="$BASE" -- "$peer"
+          test "$(git hash-object "$peer")" = "$(git rev-parse "$BASE:$peer")"
+          test "$(git hash-object "$tests")" = "$(git rev-parse "$CANDIDATE:$tests")"
+          sha256sum "$peer" "$tests" | tee ../evidence/red.sha256
+          cargo test --locked -p tauminus-desktop --lib --no-run
+          set +e
+          timeout 150 xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- agents::chat::tests::actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation --exact --nocapture 2>&1 | tee ../evidence/red.log
+          code=${PIPESTATUS[0]}
+          set -e
+          test "$code" -eq 101
+          grep -F "Raw must keep the written turn alive" ../evidence/red.log
+      - name: Exercise every native chat case on the candidate
+        working-directory: product
+        run: |
+          set -euo pipefail
+          peer=apps/desktop/src-tauri/src/agents/chat/peer.rs
+          tests=apps/desktop/src-tauri/src/agents/chat/tests.rs
+          git restore --source="$CANDIDATE" -- "$peer"
+          git diff --exit-code
+          sha256sum "$peer" "$tests" | tee ../evidence/green.sha256
+          rustfmt --check --edition 2024 --config skip_children=true "$peer" "$tests"
+          cargo test --locked -p tauminus-desktop --lib --no-run
+          timeout 180 xvfb-run -a cargo test --locked -p tauminus-desktop --lib agents::chat:: -- --test-threads=1 --nocapture 2>&1 | tee ../evidence/green.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed; 0 failed' ../evidence/green.log
+      - name: Check peer Clippy diagnostics
+        working-directory: product
+        run: |
+          set -euo pipefail
+          cargo clippy --locked -p tauminus-desktop --lib --message-format=json > ../evidence/clippy.jsonl
+          python3 - <<'PY'
+          import json
+          findings = []
+          for line in open("../evidence/clippy.jsonl"):
+              message = json.loads(line).get("message", {})
+              if message.get("level") in ("warning", "error") and any(s["is_primary"] and s["file_name"].endswith("/agents/chat/peer.rs") for s in message.get("spans", [])):
+                  findings.append(message["rendered"])
+          for finding in findings: print(finding)
+          print(f"peer.rs diagnostics: {len(findings)}")
+          assert not findings
+          PY
+      - name: Save native evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: chat-748-linux-raw
+          path: evidence/
