@@ -537,6 +537,55 @@ impl DeviceAuthorizer for Paired {
 }
 
 #[tokio::test(start_paused = true)]
+async fn disconnect_during_attachment_withholds_the_snapshot_and_subscription() {
+    #[derive(Debug)]
+    struct Connection {
+        connected: AtomicBool,
+        checked: std::sync::mpsc::SyncSender<()>,
+    }
+
+    impl DeviceAuthorizer for Connection {
+        fn access(&self, _: u64, _: SessionId) -> Option<DeviceAccess> {
+            let connected = self.connected.load(Ordering::Acquire);
+            let _ = self.checked.try_send(());
+            connected.then_some(DeviceAccess::Watch)
+        }
+    }
+
+    let h = Harness::new(config());
+    let (id, remote) = h.open_ok();
+    output(&remote, b"session before attachment").await;
+    settle().await;
+
+    let (checked, first_check) = std::sync::mpsc::sync_channel(1);
+    let connection = Arc::new(Connection {
+        connected: AtomicBool::new(true),
+        checked,
+    });
+    h.sessions
+        .set_device_authorizer(connection.clone())
+        .unwrap();
+    let control = h.sessions.control(id).unwrap();
+    let result = std::thread::scope(|scope| {
+        // Hold the history while the connection passes its admission check.
+        let history = lock(&control.recent);
+        let attach = scope.spawn(|| h.sessions.attach_authorized_device(11, id));
+        first_check.recv_timeout(Duration::from_secs(5)).unwrap();
+        connection.connected.store(false, Ordering::Release);
+        drop(history);
+        attach.join().unwrap()
+    });
+    assert!(matches!(result, Err(DeviceSessionError::NotAuthorized)));
+    assert_eq!(control.device_output.get().unwrap().receiver_count(), 0);
+
+    connection.connected.store(true, Ordering::Release);
+    let (tail, mut view) = h.sessions.attach_authorized_device(12, id).unwrap();
+    assert_eq!(tail, b"session before attachment");
+    output(&remote, b"live").await;
+    assert_eq!(&*view.next_output().await.unwrap(), b"live");
+}
+
+#[tokio::test(start_paused = true)]
 async fn active_device_receives_output_after_primary_stalls_or_disconnects() {
     for disconnected in [false, true] {
         let h = Harness::new(SessionConfig {
@@ -882,7 +931,40 @@ async fn device_disconnect_reconnect_takeover_and_revocation_reach_the_stream_on
     }
     assert!(matches!(remote.input.try_recv(), Err(TryRecvError::Empty)));
 
+    // Two native lines of one delivery can meet different rights. A refused
+    // line produces no tmux reply and must not remove the earlier reply slot.
+    phone.write(b"labels".to_vec()).await.unwrap();
+    let (_, Some(queued)) = remote.input.recv().await.unwrap().split_delivery() else {
+        panic!("device delivery")
+    };
+    let first = queued.for_native_line();
+    let second = queued.for_native_line();
+    let first_reply = first.decision().unwrap();
+    let second_reply = second.decision().unwrap();
+    drop(queued);
+    assert_eq!(first.write_bytes(|| Ok(1)).unwrap().unwrap(), 1);
+    assert_eq!(
+        second
+            .write_bytes(|| Err(std::io::ErrorKind::WouldBlock.into()))
+            .unwrap()
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    lock(&bindings.0).insert((first_connection, id), DeviceAccess::Watch);
+    assert!(
+        second
+            .write_bytes(|| panic!("refused retry reached transport"))
+            .is_none()
+    );
+    assert!(!first_reply.refused());
+    assert!(second_reply.refused());
+    assert_eq!(first.write_bytes(|| Ok(1)).unwrap().unwrap(), 1);
+    drop(first);
+    // A refused line's remaining reply placeholder cannot hold the old grant.
     tablet.take_control().unwrap();
+    drop(second);
+    lock(&bindings.0).insert((first_connection, id), DeviceAccess::MayTakeControl);
     assert!(matches!(
         phone.write(b"still watching".to_vec()).await,
         Err(DeviceSessionError::Session(SessionError::Watching))

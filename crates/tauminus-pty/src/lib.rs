@@ -361,10 +361,11 @@ fn write_loop(
                 if delivery.as_ref().is_some_and(InputDelivery::is_conditional) {
                     continue;
                 }
-                let resized = master
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .resize(pty_size(size));
+                let master = master.lock().unwrap_or_else(PoisonError::into_inner);
+                if delivery.as_ref().is_some_and(|d| !d.begin()) {
+                    continue;
+                }
+                let resized = master.resize(pty_size(size));
                 if let Err(e) = resized {
                     warn!(error = %e, "pty resize failed");
                 }
@@ -512,7 +513,14 @@ fn write_input(
     }
     let written = (|| {
         while !bytes.is_empty() {
-            match writer.write(bytes) {
+            let result = match delivery {
+                Some(d) => match d.write_bytes(|| writer.write(bytes)) {
+                    Some(result) => result,
+                    None => return Ok(()),
+                },
+                None => writer.write(bytes),
+            };
+            match result {
                 #[cfg(windows)]
                 Ok(0) if readiness.nonblocking() => readiness.wait(true)?,
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),

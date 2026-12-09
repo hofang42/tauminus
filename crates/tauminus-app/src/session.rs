@@ -71,7 +71,7 @@ pub enum SessionError {
 /// authenticated connection. Taking control issues a new grant even when a
 /// former controller returns, so its earlier grant cannot send again.
 #[derive(Clone, Debug)]
-pub struct SessionLease(Arc<()>);
+pub struct SessionLease(Arc<Option<DeviceAuthority>>);
 
 #[derive(Clone, Copy)]
 enum InputSource<'a> {
@@ -550,7 +550,15 @@ impl SessionManager {
     /// request. Callers keep the returned grant on that connection, never in
     /// client-supplied request data. Watching requires no grant.
     pub fn take_control(&self, id: SessionId) -> Result<SessionLease, SessionError> {
-        let lease = SessionLease(Arc::new(()));
+        self.grant_control(id, None)
+    }
+
+    fn grant_control(
+        &self,
+        id: SessionId,
+        authority: Option<DeviceAuthority>,
+    ) -> Result<SessionLease, SessionError> {
+        let lease = SessionLease(Arc::new(authority));
         self.set_controller(id, Some(lease.clone()))?;
         Ok(lease)
     }
@@ -944,7 +952,13 @@ impl SessionManager {
             }
             (
                 entry.input.clone(),
-                InputDelivery::reserve(&entry.control.pending_writes, false, None),
+                Some(InputDelivery::queued(
+                    &entry.control.pending_writes,
+                    entry
+                        .controller
+                        .as_ref()
+                        .and_then(|lease| lease.0.as_ref().clone()),
+                )),
             )
         };
         input
@@ -1389,6 +1403,7 @@ impl<S: OutputSink> Pump<S> {
 }
 
 mod device;
+pub(crate) use device::DeviceAuthority;
 pub use device::{DeviceAccess, DeviceAuthorizer, DeviceSession, DeviceSessionError};
 mod transfer;
 

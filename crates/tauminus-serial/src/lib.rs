@@ -14,7 +14,8 @@ use std::thread;
 use std::time::Duration;
 
 use tauminus_app::ports::{
-    LaunchError, SerialPorts, TerminalEvent, TerminalInput, TerminalStream, Terminator,
+    InputDelivery, LaunchError, SerialPorts, TerminalEvent, TerminalInput, TerminalStream,
+    Terminator,
 };
 use tauminus_charset::Transcoder;
 use tauminus_domain::{Parity, SerialFlow, SerialPortInfo, SerialSettings, StopBits};
@@ -277,7 +278,7 @@ fn write_loop<L: Line>(
                 std::task::Poll::Ready(None) | std::task::Poll::Pending => continue,
             }
         }
-        if let Err(e) = write_held(&mut port, rest, closed) {
+        if let Err(e) = write_held(&mut port, rest, closed, delivery.as_ref()) {
             if let Some(delivery) = &delivery {
                 delivery.failed_tail();
             }
@@ -317,12 +318,24 @@ fn is_held(e: &std::io::Error) -> bool {
 /// Writes all of `bytes`, waiting as long as the device holds the line
 /// (XOFF, or CTS low): each wait is one poll, and only a close or a real
 /// error gives up. No drain: a held line would block one forever.
-fn write_held<L: Line>(port: &mut L, mut bytes: &[u8], closed: &AtomicBool) -> std::io::Result<()> {
+fn write_held<L: Line>(
+    port: &mut L,
+    mut bytes: &[u8],
+    closed: &AtomicBool,
+    delivery: Option<&InputDelivery>,
+) -> std::io::Result<()> {
     while !bytes.is_empty() {
         if closed.load(Ordering::Acquire) {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
-        match port.write(bytes) {
+        let result = match delivery {
+            Some(d) => match d.write_bytes(|| port.write(bytes)) {
+                Some(result) => result,
+                None => return Ok(()),
+            },
+            None => port.write(bytes),
+        };
+        match result {
             Ok(0) => {}
             Ok(n) => bytes = &bytes[n..],
             Err(e) if is_held(&e) => {}

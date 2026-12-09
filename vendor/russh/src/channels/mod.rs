@@ -330,6 +330,56 @@ impl<S: From<(ChannelId, ChannelMsg)> + Send + Sync + 'static> ChannelWriteHalf<
         self.send_bytes(None, data.into()).await
     }
 
+    /// Send owned data if its caller still allows the first packet once the
+    /// session queue and window are both ready. A refusal spends no window.
+    pub async fn data_bytes_if(
+        &self,
+        data: impl Into<Bytes>,
+        allow: impl FnOnce() -> bool,
+    ) -> Result<bool, Error> {
+        let bytes = data.into();
+        if bytes.is_empty() {
+            return Ok(allow());
+        }
+        if self.max_packet_size == 0 {
+            return Err(Error::Inconsistent);
+        }
+        let first = loop {
+            let slot = self.sender.reserve().await.map_err(|_| Error::SendError)?;
+            let mut window = self.window_size.value.lock().await;
+            let count = bytes
+                .len()
+                .min(self.max_packet_size as usize)
+                .min(*window as usize);
+            if count != 0 {
+                if !allow() {
+                    self.window_size.notifier.notify_one();
+                    return Ok(false);
+                }
+                *window -= count as u32;
+                if *window > 0 {
+                    self.window_size.notifier.notify_one();
+                }
+                slot.send(
+                    (
+                        self.id,
+                        ChannelMsg::Data {
+                            data: bytes.slice(..count),
+                        },
+                    )
+                        .into(),
+                );
+                break count;
+            }
+            let notified = self.window_size.notifier.notified();
+            drop(window);
+            drop(slot);
+            notified.await;
+        };
+        self.data_bytes(bytes.slice(first..)).await?;
+        Ok(true)
+    }
+
     /// Send data to a channel. The number of bytes added to the
     /// "sending pipeline" (to be processed by the event loop) is
     /// returned.

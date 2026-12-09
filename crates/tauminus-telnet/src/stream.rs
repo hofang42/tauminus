@@ -237,7 +237,19 @@ async fn run(
 }
 
 /// Bytes for the socket, with the delivery a managed write carries.
-type WireItem = (Vec<u8>, Option<InputDelivery>);
+type WireItem = (WireData, Option<InputDelivery>);
+
+#[derive(Debug)]
+enum WireData {
+    Bytes(Vec<u8>),
+    DeviceResize(Arc<Mutex<Telnet>>, TerminalSize),
+}
+
+impl From<Vec<u8>> for WireData {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::Bytes(bytes)
+    }
+}
 
 /// The queue toward the socket writer. `queued` counts items sent and not
 /// yet finished by the writer, so an interrupt can tell an idle socket from
@@ -267,7 +279,11 @@ impl Wire {
         (Self { tx, queued }, rx)
     }
 
-    async fn send(&self, item: WireItem) -> Result<(), ()> {
+    async fn send(
+        &self,
+        (bytes, delivery): (impl Into<WireData>, Option<InputDelivery>),
+    ) -> Result<(), ()> {
+        let item = (bytes.into(), delivery);
         self.queued.fetch_add(1, Ordering::AcqRel);
         let mut counted = Counted(Some(&self.queued));
         self.tx.send(item).await.map_err(drop)?;
@@ -278,7 +294,8 @@ impl Wire {
     /// Queue a conditional write only when nothing is queued or being
     /// written, so it never waits behind other bytes. Otherwise it is refused
     /// as busy.
-    fn send_alone(&self, item: WireItem) -> Result<(), ()> {
+    fn send_alone(&self, (bytes, delivery): (Vec<u8>, Option<InputDelivery>)) -> Result<(), ()> {
+        let item = (bytes.into(), delivery);
         if self
             .queued
             .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
@@ -314,8 +331,46 @@ async fn write_wire<W: AsyncWrite + Unpin>(
     while let Some((bytes, delivery)) = wire.recv().await {
         // The item counts as queued until it has left or been dropped.
         let _done = Counted(Some(&queued));
+        let bytes = match bytes {
+            WireData::Bytes(bytes) => bytes,
+            WireData::DeviceResize(protocol, size) => {
+                let device = delivery.as_ref().expect("device resize carries its grant");
+                let first = std::future::poll_fn(|cx| {
+                    let mut protocol = lock(&protocol);
+                    let bytes = protocol.size_report(size);
+                    device.poll_start(
+                        || {
+                            if bytes.is_empty() {
+                                protocol.record_size(size);
+                                return std::task::Poll::Ready(io::Result::Ok(Vec::new()));
+                            }
+                            std::pin::Pin::new(&mut writer)
+                                .poll_write(cx, &bytes)
+                                .map(|wrote| {
+                                    let n = wrote?;
+                                    if n == 0 {
+                                        return Err(io::ErrorKind::WriteZero.into());
+                                    }
+                                    protocol.record_size(size);
+                                    Ok(bytes[n..].to_vec())
+                                })
+                        },
+                        Result::is_ok,
+                    )
+                })
+                .await;
+                match first {
+                    None => continue,
+                    Some(Err(_)) => return,
+                    Some(Ok(rest)) => rest,
+                }
+            }
+        };
         let mut rest = bytes.as_slice();
-        if let Some(delivery) = delivery.as_ref().filter(|d| d.is_conditional()) {
+        if let Some(delivery) = delivery
+            .as_ref()
+            .filter(|d| d.is_conditional() || d.is_device_input())
+        {
             if rest.is_empty() {
                 delivery.begin();
                 delivery.finished();
@@ -367,6 +422,20 @@ async fn forward_input(
             }
             TerminalInput::Data(bytes) => lock(&telnet).send(&bytes),
             TerminalInput::SecretBytes(bytes) => lock(&telnet).send(&bytes),
+            TerminalInput::Resize(size)
+                if delivery
+                    .as_ref()
+                    .is_some_and(InputDelivery::is_device_input) =>
+            {
+                if wire
+                    .send((WireData::DeviceResize(Arc::clone(&telnet), size), delivery))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
+            }
             TerminalInput::Resize(size) => lock(&telnet).resize(size),
         };
         if bytes.is_empty() && delivery.is_none() {
@@ -497,7 +566,10 @@ mod tests {
         wire.send_alone((b"ls\r".to_vec(), Some(delivery))).unwrap();
         assert_eq!(outcome.try_recv(), Ok(TestOutcome::Busy));
         assert_eq!(
-            rx.recv().await.map(|(bytes, _)| bytes),
+            rx.recv().await.and_then(|(data, _)| match data {
+                WireData::Bytes(bytes) => Some(bytes),
+                WireData::DeviceResize(..) => None,
+            }),
             Some(b"reply".to_vec())
         );
         assert!(rx.try_recv().is_err(), "the interrupt was not queued");
@@ -509,7 +581,10 @@ mod tests {
         let (delivery, _outcome) = InputDelivery::for_test(true, || true);
         wire.send_alone((b"\x03".to_vec(), Some(delivery))).unwrap();
         assert_eq!(
-            rx.recv().await.map(|(bytes, _)| bytes),
+            rx.recv().await.and_then(|(data, _)| match data {
+                WireData::Bytes(bytes) => Some(bytes),
+                WireData::DeviceResize(..) => None,
+            }),
             Some(b"\x03".to_vec())
         );
     }

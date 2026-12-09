@@ -85,6 +85,7 @@ pub(crate) type ReportWrite = Box<dyn FnOnce(bool) + Send>;
 pub(crate) type ReportComplete = Box<dyn FnOnce(bool) + Send>;
 
 pub(crate) struct WriteDecision {
+    authority: Option<crate::session::DeviceAuthority>,
     check: std::sync::Mutex<Option<BeginWrite>>,
     report: std::sync::Mutex<Option<ReportWrite>>,
     allowed: std::sync::OnceLock<bool>,
@@ -129,8 +130,16 @@ struct DeliveryState {
 
 impl Drop for DeliveryState {
     fn drop(&mut self) {
-        self.pending
-            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        // A refused device resize can still have a tmux reply placeholder. Its
+        // transport reservation ended at refusal, since there will be no reply.
+        if !self
+            .decision
+            .as_ref()
+            .is_some_and(|d| d.authority.is_some() && d.refused())
+        {
+            self.pending
+                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
         // A writer that started the write and saw no failure.
         if let Some(decision) = &self.decision
             && decision.allowed.get() == Some(&true)
@@ -189,21 +198,46 @@ impl InputDelivery {
         } else {
             pending.fetch_add(1, Ordering::AcqRel);
         }
-        Some(Self(
+        let decision = check.map(|(check, report)| WriteDecision {
+            authority: None,
+            check: std::sync::Mutex::new(Some(check)),
+            report: std::sync::Mutex::new(Some(report)),
+            allowed: std::sync::OnceLock::new(),
+        });
+        Some(Self::reserved(pending, nonblocking, decision, complete))
+    }
+
+    /// Manual input may queue behind previous input. A device grant follows
+    /// the delivery through framing and is decided at its first native handoff.
+    pub(crate) fn queued(
+        pending: &Arc<std::sync::atomic::AtomicUsize>,
+        authority: Option<crate::session::DeviceAuthority>,
+    ) -> Self {
+        pending.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let decision = authority.map(|authority| WriteDecision {
+            authority: Some(authority),
+            check: std::sync::Mutex::default(),
+            report: std::sync::Mutex::default(),
+            allowed: std::sync::OnceLock::new(),
+        });
+        Self::reserved(pending, false, decision, None)
+    }
+
+    fn reserved(
+        pending: &Arc<std::sync::atomic::AtomicUsize>,
+        nonblocking: bool,
+        decision: Option<WriteDecision>,
+        complete: Option<ReportComplete>,
+    ) -> Self {
+        Self(
             Arc::new(DeliveryState {
                 pending: Arc::clone(pending),
                 nonblocking,
                 completion: std::sync::Mutex::new(complete.map(|report| (1, report))),
-                decision: check.map(|(check, report)| {
-                    Arc::new(WriteDecision {
-                        check: std::sync::Mutex::new(Some(check)),
-                        report: std::sync::Mutex::new(Some(report)),
-                        allowed: std::sync::OnceLock::new(),
-                    })
-                }),
+                decision: decision.map(Arc::new),
             }),
             None,
-        ))
+        )
     }
 
     /// A framed viewer admits the first complete protocol frame in its prompt decision.
@@ -221,13 +255,52 @@ impl InputDelivery {
 
     /// Whether the first transport handoff needs a fresh prompt decision.
     pub fn is_conditional(&self) -> bool {
-        self.0.decision.is_some()
+        self.0
+            .decision
+            .as_ref()
+            .is_some_and(|d| d.authority.is_none())
+    }
+
+    /// This manual write must recheck its device grant as the native writer
+    /// accepts the first bytes. A full writer may be polled again.
+    pub fn is_device_input(&self) -> bool {
+        self.0
+            .decision
+            .as_ref()
+            .is_some_and(|d| d.authority.is_some())
     }
 
     /// An interrupt: a writer shared by several targets skips it behind any
     /// line still waiting for its answer.
     pub fn is_nonblocking(&self) -> bool {
         self.0.nonblocking && self.is_conditional()
+    }
+
+    /// Each tmux command line has a separate reply. Once a line has started,
+    /// keep its reply slot even when the next line loses authorization.
+    pub(crate) fn for_native_line(&self) -> Self {
+        match self.0.decision.as_ref().and_then(|d| d.authority.clone()) {
+            Some(authority) => Self::queued(&self.0.pending, Some(authority)),
+            None => self.clone(),
+        }
+    }
+
+    /// Blocking writers may retry when the device or pipe has no room.
+    /// Only a write that actually takes bytes commits this native handoff.
+    pub fn write_bytes(
+        &self,
+        write: impl FnOnce() -> std::io::Result<usize>,
+    ) -> Option<std::io::Result<usize>> {
+        if !self.is_device_input() {
+            return Some(write());
+        }
+        match self.poll_start(
+            || std::task::Poll::Ready(write()),
+            |result| matches!(result, Ok(n) if *n > 0),
+        ) {
+            std::task::Poll::Ready(result) => result,
+            std::task::Poll::Pending => unreachable!("synchronous write"),
+        }
     }
 
     pub(crate) fn decision(&self) -> Option<Arc<WriteDecision>> {
@@ -261,6 +334,21 @@ impl InputDelivery {
             } else {
                 Poll::Ready(None)
             };
+        }
+        if let Some(authority) = &decision.authority {
+            if !authority.may_control() {
+                let _ = decision.allowed.set(false);
+                self.0
+                    .pending
+                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                return Poll::Ready(None);
+            }
+            return write().map(|first| {
+                if sent(&first) {
+                    let _ = decision.allowed.set(true);
+                }
+                Some(first)
+            });
         }
         let mut attempt = Some((write, sent));
         let mut result = Poll::Pending;
@@ -305,6 +393,12 @@ impl InputDelivery {
     /// # Panics
     /// Never, as for [`Self::begin`].
     pub fn begin_if(&self, ready: bool) -> bool {
+        if self.is_device_input() {
+            return matches!(
+                self.poll_start(|| std::task::Poll::Ready(ready), |&r| r),
+                std::task::Poll::Ready(Some(true))
+            );
+        }
         let Some(decision) = &self.0.decision else {
             return true;
         };
@@ -1344,7 +1438,7 @@ pub struct ChangedKey {
 pub struct KeyReplacement {
     pub host: String,
     pub port: u16,
-    /// The SHA256 fingerprint the user was shown, as `SHA256:…`.
+    /// The SHA256 fingerprint the user was shown, as `SHA256:â€¦`.
     pub fingerprint: String,
 }
 

@@ -221,7 +221,7 @@ impl Telnet {
                 // Only on the change: a request for what is already on gets
                 // no answer (RFC 1143).
                 if option == NAWS && was != Side::Yes && self.us[index] == Side::Yes {
-                    self.push_size(reply);
+                    Self::push_size(self.size, reply);
                 }
             }
             DONT => {
@@ -245,16 +245,24 @@ impl Telnet {
     /// Records the window size; returns what to send when NAWS is on.
     pub fn resize(&mut self, size: TerminalSize) -> Vec<u8> {
         self.size = size;
+        self.size_report(size)
+    }
+
+    pub(crate) fn size_report(&self, size: TerminalSize) -> Vec<u8> {
         let mut out = Vec::new();
         if self.us[usize::from(NAWS)] == Side::Yes {
-            self.push_size(&mut out);
+            Self::push_size(size, &mut out);
         }
         out
     }
 
-    fn push_size(&self, out: &mut Vec<u8>) {
+    pub(crate) fn record_size(&mut self, size: TerminalSize) {
+        self.size = size;
+    }
+
+    fn push_size(size: TerminalSize, out: &mut Vec<u8>) {
         out.extend([IAC, SB, NAWS]);
-        for value in [self.size.cols(), self.size.rows()] {
+        for value in [size.cols(), size.rows()] {
             for byte in value.to_be_bytes() {
                 // A 255 in the size is doubled, as any data byte is.
                 out.push(byte);

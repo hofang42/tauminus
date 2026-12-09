@@ -1,0 +1,28 @@
+name: Verify PR 772 device receivers
+on:
+  push:
+    branches: [verify/772-device-receivers-c6e04e21]
+permissions:
+  contents: read
+jobs:
+  receivers:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 50
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config tmux
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Run native PTY receiver and attachment regressions
+        run: |
+          set -eo pipefail
+          cargo test --locked -p tauminus-pty --lib -- --test-threads=1 | tee "$RUNNER_TEMP/pty.log"
+          grep -E 'queued_device_input_checks_control_at_the_native_pty \.\.\. ok' "$RUNNER_TEMP/pty.log"
+          cargo test --locked -p tauminus-app --lib session::tests -- --test-threads=1 | tee "$RUNNER_TEMP/session.log"
+          grep -E 'disconnect_during_attachment_withholds_the_snapshot_and_subscription \.\.\. ok' "$RUNNER_TEMP/session.log"
+      - name: Run transport regressions
+        run: cargo test --locked --lib -p tauminus-runtime -p tauminus-ssh -p tauminus-serial -p tauminus-telnet -- --test-threads=1

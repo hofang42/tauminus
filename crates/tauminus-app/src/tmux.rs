@@ -2006,8 +2006,13 @@ impl Reader {
             _ => None,
         };
         wipe(&mut command);
+        let split = encoded.len() > 1;
         let mut lines = encoded.into_iter().peekable();
         while let Some(line) = lines.next() {
+            let native = delivery
+                .filter(|_| split)
+                .map(crate::ports::InputDelivery::for_native_line);
+            let delivery = native.as_ref().or(delivery);
             if let Some((pane, generation, window)) = guarded {
                 self.line_for(
                     line,

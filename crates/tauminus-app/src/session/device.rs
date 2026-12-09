@@ -44,6 +44,23 @@ pub struct DeviceSession {
     output: broadcast::Receiver<Arc<[u8]>>,
 }
 
+/// Host identity retained by an admitted device delivery while it waits for a writer.
+#[derive(Debug, Clone)]
+pub(crate) struct DeviceAuthority {
+    authorizer: std::sync::Weak<dyn DeviceAuthorizer>,
+    connection: u64,
+    session: SessionId,
+}
+
+impl DeviceAuthority {
+    pub(crate) fn may_control(&self) -> bool {
+        self.authorizer
+            .upgrade()
+            .and_then(|a| a.access(self.connection, self.session))
+            == Some(DeviceAccess::MayTakeControl)
+    }
+}
+
 impl SessionManager {
     /// Install the host's connection authorizer once. Until installed the
     /// manager denies all device attachments.
@@ -74,8 +91,7 @@ impl SessionManager {
         connection: u64,
         id: SessionId,
     ) -> Result<(Vec<u8>, DeviceSession), DeviceSessionError> {
-        self.device_access(connection, id)?;
-        let (tail, output) = self.subscribe_output(id)?;
+        let (tail, output) = self.subscribe_device_output(connection, id)?;
         Ok((
             tail,
             DeviceSession {
@@ -95,6 +111,18 @@ impl SessionManager {
         id: SessionId,
     ) -> Result<(Vec<u8>, broadcast::Receiver<Arc<[u8]>>), SessionError> {
         self.subscribe_output(id)
+    }
+
+    fn subscribe_device_output(
+        &self,
+        connection: u64,
+        id: SessionId,
+    ) -> Result<(Vec<u8>, broadcast::Receiver<Arc<[u8]>>), DeviceSessionError> {
+        self.device_access(connection, id)?;
+        let subscription = self.subscribe_output(id)?;
+        // The connection may close or lose its grant while the history is locked.
+        self.device_access(connection, id)?;
+        Ok(subscription)
     }
 
     fn subscribe_output(
@@ -119,9 +147,9 @@ impl DeviceSession {
     /// Keep the same authenticated handle so recovery neither gives a watcher
     /// control nor discards the current holder's grant.
     pub fn recover_output(&mut self) -> Result<Vec<u8>, DeviceSessionError> {
-        self.sessions.device_access(self.connection, self.id)?;
-        let (tail, output) = self.sessions.subscribe_output(self.id)?;
-        self.sessions.device_access(self.connection, self.id)?;
+        let (tail, output) = self
+            .sessions
+            .subscribe_device_output(self.connection, self.id)?;
         self.output = output;
         Ok(tail)
     }
@@ -147,7 +175,17 @@ impl DeviceSession {
     /// Handle the explicit Take control action from this authorized connection.
     pub fn take_control(&mut self) -> Result<(), DeviceSessionError> {
         self.may_control()?;
-        self.grant = Some(self.sessions.take_control(self.id)?);
+        let authorizer = self
+            .sessions
+            .device_authorizer
+            .get()
+            .ok_or(DeviceSessionError::NotAuthorized)?;
+        let authority = DeviceAuthority {
+            authorizer: Arc::downgrade(authorizer),
+            connection: self.connection,
+            session: self.id,
+        };
+        self.grant = Some(self.sessions.grant_control(self.id, Some(authority))?);
         Ok(())
     }
 

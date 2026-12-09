@@ -216,6 +216,122 @@ mod unix {
     }
 
     #[tokio::test]
+    async fn queued_device_input_checks_control_at_the_native_pty() {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        use tauminus_app::ports::{OutputSink, SinkClosed};
+        use tauminus_app::{
+            DeviceAccess, DeviceAuthorizer, DeviceSession, SessionConfig, SessionManager,
+        };
+        use tauminus_domain::{SessionId, SessionMeta};
+
+        struct Desktop;
+        impl OutputSink for Desktop {
+            fn send_output(&self, _: Vec<u8>) -> Result<(), SinkClosed> {
+                Ok(())
+            }
+            fn send_exit(&self, _: Option<u32>) {}
+        }
+        #[derive(Debug)]
+        struct Access(SessionId, AtomicU8);
+        impl DeviceAuthorizer for Access {
+            fn access(&self, connection: u64, session: SessionId) -> Option<DeviceAccess> {
+                if session != self.0 {
+                    return None;
+                }
+                match (connection, self.1.load(Ordering::Acquire)) {
+                    (2, _) | (1, 2) => Some(DeviceAccess::MayTakeControl),
+                    (1, 1) => Some(DeviceAccess::Watch),
+                    _ => None,
+                }
+            }
+        }
+        async fn read_through(
+            observer: &mut DeviceSession,
+            mut bytes: Vec<u8>,
+            end: &[u8],
+        ) -> String {
+            tokio::time::timeout(TIMEOUT, async {
+                while !bytes.ends_with(end) {
+                    bytes.extend_from_slice(&observer.next_output().await.unwrap());
+                }
+            })
+            .await
+            .expect("native child reached the observation barrier");
+            String::from_utf8(bytes).unwrap()
+        }
+        let manager = Arc::new(SessionManager::new(SessionConfig::default()));
+        // The child prints each label and its own geometry, without evaluating input.
+        let script = r#"stty -echo || exit 1; echo ready; while IFS= read -r label; do printf '%s %s ' "$$" "$label"; stty size; done"#;
+        let mut stream = NativePtyLauncher
+            .launch(&shell("/bin/sh", &["-c", script]), TerminalSize::default())
+            .unwrap();
+        let (staged, mut queued) = mpsc::channel(8);
+        let native = std::mem::replace(&mut stream.input, staged);
+        let id = manager.attach(
+            manager.reserve().unwrap(),
+            stream,
+            Desktop,
+            SessionMeta::local(),
+        );
+        let access = Arc::new(Access(id, AtomicU8::new(2)));
+        manager.set_device_authorizer(access.clone()).unwrap();
+        let (tail, mut observer) = manager.attach_authorized_device(2, id).unwrap();
+        assert_eq!(
+            read_through(&mut observer, tail, b"ready\r\n").await,
+            "ready\r\n"
+        );
+        let (_, mut peer) = manager.attach_authorized_device(1, id).unwrap();
+        peer.take_control().unwrap();
+        peer.resize(TerminalSize::new(83, 27).unwrap())
+            .await
+            .unwrap();
+        peer.write(b"before\n".to_vec()).await.unwrap();
+        for _ in 0..2 {
+            native.send(queued.recv().await.unwrap()).await.unwrap();
+        }
+        let before = read_through(&mut observer, Vec::new(), b"\r\n").await;
+        let pid: u32 = before
+            .strip_suffix(" before 27 83\r\n")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_ne!(pid, 0);
+        for rights in [1, 0] {
+            access.1.store(2, Ordering::Release);
+            peer.resize(TerminalSize::new(70, 19).unwrap())
+                .await
+                .unwrap();
+            peer.write(b"queued\n".to_vec()).await.unwrap();
+            access.1.store(rights, Ordering::Release);
+            for _ in 0..2 {
+                native.send(queued.recv().await.unwrap()).await.unwrap();
+            }
+            // FIFO marker from the host: its output includes every earlier label.
+            native
+                .send(TerminalInput::Data(b"barrier\n".to_vec()))
+                .await
+                .unwrap();
+            let expected = format!("{pid} barrier 27 83\r\n");
+            let seen = read_through(&mut observer, Vec::new(), b"\r\n").await;
+            assert_eq!(seen, expected);
+        }
+        observer.take_control().unwrap();
+        observer
+            .resize(TerminalSize::new(79, 23).unwrap())
+            .await
+            .unwrap();
+        observer.write(b"after\n".to_vec()).await.unwrap();
+        for _ in 0..2 {
+            native.send(queued.recv().await.unwrap()).await.unwrap();
+        }
+        assert_eq!(
+            read_through(&mut observer, Vec::new(), b"\r\n").await,
+            format!("{pid} after 23 79\r\n")
+        );
+        manager.close_and_wait(id).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn reports_output_and_exit_code() {
         let mut handle = NativePtyLauncher
             .launch(

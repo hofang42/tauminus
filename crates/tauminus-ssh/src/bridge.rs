@@ -393,11 +393,19 @@ async fn forward_input(
             TerminalInput::Data(bytes) => bytes,
             TerminalInput::SecretBytes(bytes) => bytes.to_vec(),
             TerminalInput::Resize(size) => {
-                if writer
-                    .window_change(u32::from(size.cols()), u32::from(size.rows()), 0, 0)
-                    .await
-                    .is_err()
-                {
+                let change =
+                    writer.window_change(u32::from(size.cols()), u32::from(size.rows()), 0, 0);
+                let outcome =
+                    if let Some(device) = delivery.as_ref().filter(|d| d.is_device_input()) {
+                        let mut change = std::pin::pin!(change);
+                        std::future::poll_fn(|cx| {
+                            device.poll_start(|| change.as_mut().poll(cx), Result::is_ok)
+                        })
+                        .await
+                    } else {
+                        Some(change.await)
+                    };
+                if outcome.is_some_and(|result| result.is_err()) {
                     break;
                 }
                 continue;
@@ -408,6 +416,14 @@ async fn forward_input(
             match hand_off(writer.as_ref(), delivery, &bytes, whole).await {
                 Handed::Sent | Handed::Refused => {}
                 Handed::Broken => break,
+            }
+        } else if let Some(device) = delivery.as_ref().filter(|d| d.is_device_input()) {
+            if writer
+                .data_bytes_if(bytes, || device.begin())
+                .await
+                .is_err()
+            {
+                break;
             }
         } else if writer.data_bytes(bytes).await.is_err() {
             break;
