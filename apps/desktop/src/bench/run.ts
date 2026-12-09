@@ -778,7 +778,10 @@ export async function finishBenchmark(
         // shell to acknowledge it before beginning the next full trial.
         note(quiet, "Windows editor trial " + JSON.stringify({ index, treatment, ...result }));
         const receipt = pendingNotes.get(quiet.terminal);
-        if (!receipt || !(await waitFor(() => floodFinished(quiet, receipt), 30_000)))
+        if (!receipt || !(await waitFor(() => {
+          const lines = tail(quiet, quiet.terminal.rows).split("\n");
+          return !!lines.at(-1)?.trim() && lines.slice(0, -1).some((line) => line.trim() === "flood-done " + receipt);
+        }, 30_000)))
           throw new Error("The shell did not acknowledge trial " + index);
       } finally {
         slot.style.visibility = original;
