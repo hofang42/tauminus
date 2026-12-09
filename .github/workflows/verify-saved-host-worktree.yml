@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Verify saved-host worktree
+on:
+  push:
+    branches: [verify/689-remote-worktree]
+permissions:
+  contents: read
+jobs:
+  ssh:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 5b3139cf46ad3561b23c7d87da6bb0a904aeee9f
+          persist-credentials: false
+      - name: Set up OpenSSH and desktop libraries
+        run: |
+          test "$(git rev-parse HEAD)" = '5b3139cf46ad3561b23c7d87da6bb0a904aeee9f'
+          sudo apt-get update
+          sudo apt-get install -y openssh-server libudev-dev libssl-dev zlib1g-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth
+          sudo mkdir -p /run/sshd
+          mkdir -p apps/desktop/dist
+          rustc -V
+          git --version
+          test -x /usr/sbin/sshd
+      - name: Exercise the authenticated SSH channel against a real server
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p tauminus-ssh --test openssh saved_host_task_worktree_requires_the_reviewed_connection_and_repository -- --nocapture | tee "$RUNNER_TEMP/ssh.log"
+          grep -F 'saved_host_task_worktree_requires_the_reviewed_connection_and_repository ... ok' "$RUNNER_TEMP/ssh.log"
+      - name: Check local create, setup and exported IPC bindings
+        shell: bash
+        run: |
+          set -euo pipefail
+          xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- project_worktree_setup project_task_worktree_creates export_typescript_bindings | tee "$RUNNER_TEMP/desktop.log"
+          grep -F 'project_worktree_setup_runs_only_the_reviewed_commands_in_the_new_checkout ... ok' "$RUNNER_TEMP/desktop.log"
+          grep -F 'export_typescript_bindings ... ok' "$RUNNER_TEMP/desktop.log"
+          git diff --exit-code -- apps/desktop/src/ipc/bindings.ts
