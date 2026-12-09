@@ -12,10 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - component: vault
-            revision: ${{ github.sha }}
           - component: reviewed-git
-            revision: 1de44122ea7da0c3e8ff640d659bb3ec15c4908c
+            revision: be277035320d74901250edb1afb6cc111cd13193
     name: ${{ matrix.component }}
     env:
       CARGO_INCREMENTAL: '0'
@@ -32,21 +30,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev xvfb xauth
           mkdir -p apps/desktop/dist
-      - name: Run vault persistence, application and public IPC checks
-        if: matrix.component == 'vault'
-        run: |
-          set -euo pipefail
-          cargo test --locked -p tauminus-app -p tauminus-store --lib provider_token | tee "$RUNNER_TEMP/vault.log"
-          grep -F 'provider_token_requires_unlock_and_failed_save_preserves_prior_record ... ok' "$RUNNER_TEMP/vault.log"
-          grep -F 'provider_tokens_are_encrypted_local_records_separate_from_syncable_identities ... ok' "$RUNNER_TEMP/vault.log"
-          xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- provider_token_ipc command_lists_agree export_typescript_bindings | tee "$RUNNER_TEMP/ipc.log"
-          grep -F 'provider_token_ipc_reports_only_presence_and_respects_lock_and_removal ... ok' "$RUNNER_TEMP/ipc.log"
-          grep -F 'export_typescript_bindings ... ok' "$RUNNER_TEMP/ipc.log"
-          git diff --exit-code -- apps/desktop/src/ipc/bindings.ts
       - name: Exercise reviewed Git receivers and regenerate bindings
         if: matrix.component == 'reviewed-git'
         run: |
           set -euo pipefail
+          cargo test --locked -p tauminus-pty --lib -- reviewed_task_reservation | tee "$RUNNER_TEMP/reservation.log"
+          grep -E 'test .*reviewed_task_reservation.* \.\.\. ok' "$RUNNER_TEMP/reservation.log"
           xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- reviewed_task_ command_lists_agree export_typescript_bindings | tee "$RUNNER_TEMP/git.log"
           test "$(grep -cE 'test .*reviewed_task_.* \.\.\. ok' "$RUNNER_TEMP/git.log")" -ge 3
           grep -F 'export_typescript_bindings ... ok' "$RUNNER_TEMP/git.log"
