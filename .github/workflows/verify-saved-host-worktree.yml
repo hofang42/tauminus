@@ -17,11 +17,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 5b3139cf46ad3561b23c7d87da6bb0a904aeee9f
+          ref: 06707943f720d8e40ca874009af69fd02d9b9610
           persist-credentials: false
       - name: Set up OpenSSH and desktop libraries
         run: |
-          test "$(git rev-parse HEAD)" = '5b3139cf46ad3561b23c7d87da6bb0a904aeee9f'
+          test "$(git rev-parse HEAD)" = '06707943f720d8e40ca874009af69fd02d9b9610'
           sudo apt-get update
           sudo apt-get install -y openssh-server libudev-dev libssl-dev zlib1g-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth
           sudo mkdir -p /run/sshd
