@@ -1747,3 +1747,31 @@ async fn a_new_path_may_keep_the_project_s_own_folder_but_not_take_another() {
         Err(PathRefusal::Projects(e)) if matches!(*e, ProjectsError::HostGone(_))
     ));
 }
+
+#[tokio::test]
+async fn orchestration_pins_the_committed_project_and_rejects_a_reassigned_location() {
+    use crate::agents::orchestration::RunProject;
+    let r = rig().await;
+    let old = add(&r, &r.web, "/srv/api").await.unwrap().project;
+    let held = RunProject::hold(&r.projects, &old.id, &old.host, old.path.as_str()).await;
+    assert!(held.is_ok());
+    drop(held);
+    let mut moved = old.clone();
+    moved.path = HostPath::parse(OsFamily::Posix, "/srv/other").unwrap();
+    let changed = r
+        .projects
+        .replace_synced_if(std::slice::from_ref(&old), vec![moved.clone()])
+        .await
+        .unwrap();
+    assert!(changed);
+    assert!(
+        RunProject::hold(&r.projects, &old.id, &old.host, old.path.as_str())
+            .await
+            .is_err()
+    );
+    assert!(
+        RunProject::hold(&r.projects, &moved.id, &moved.host, moved.path.as_str())
+            .await
+            .is_ok()
+    );
+}

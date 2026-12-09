@@ -37,6 +37,7 @@ fn separate_failed_turns_reach_the_view_with_distinct_result_serials() {
         confirmed_rule: None,
         outranked_rule: None,
         attached: None,
+        orchestration_stream: None,
         unseen: false,
         phone_unseen: false,
         cancel_report: 0,
@@ -451,6 +452,7 @@ mod sessions {
                     args: vec![],
                     project_id: None,
                     folder: None,
+                    orchestration: None,
                     executable: None,
                 }
                 .try_into()
@@ -467,6 +469,7 @@ mod sessions {
             args: vec![],
             project_id: None,
             folder: None,
+            orchestration: None,
             executable: None,
         };
         assert_eq!(

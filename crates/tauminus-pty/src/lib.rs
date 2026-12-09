@@ -27,6 +27,10 @@ mod local_fs;
 pub use bundled_helper::verified_bundled_helper;
 mod local_host;
 mod process;
+#[cfg(target_os = "linux")]
+mod run_peer;
+#[cfg(target_os = "linux")]
+pub use run_peer::supported as local_run_peer_supported;
 mod shells;
 
 use std::io::{self, Read, Write};
@@ -193,6 +197,17 @@ impl PtyTerminator {
 }
 
 impl Terminator for PtyTerminator {
+    #[cfg(target_os = "linux")]
+    fn local_run_peer(&self) -> Option<Arc<dyn tauminus_app::ports::LocalRunPeer>> {
+        if !run_peer::supported() {
+            return None;
+        }
+        Some(Arc::new(run_peer::PtyRunPeer::new(
+            self.shell_pid?,
+            Arc::clone(&self.guard),
+        )))
+    }
+
     fn terminate(&self) {
         self.end(process::Ending::HangUp);
     }

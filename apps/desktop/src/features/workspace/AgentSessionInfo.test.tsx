@@ -19,6 +19,7 @@ it("explains the agent in the open tab as reports arrive and the connection goes
     hosts: fakeHosts(),
     vault: fakeVault(),
     agentSessions: fakeAgents,
+    agents: async () => fakeAgents,
     userAgent: "test",
     storage: undefined,
     root: document.documentElement,
@@ -52,6 +53,14 @@ it("explains the agent in the open tab as reports arrive and the connection goes
     await vi.waitFor(() =>
       expect(section.element().textContent).toContain("Status shows Unknown until one reports."),
     );
+    fakeAgents.report(key, { orchestrationStream: 73 });
+    const revoke = vi.spyOn(fakeAgents, "revokeOrchestration");
+    await section.getByRole("button", { name: "Revoke orchestration" }).click();
+    await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith(73));
+    await vi.waitFor(() =>
+      expect(section.element().textContent).not.toContain("Revoke orchestration"),
+    );
+    revoke.mockRestore();
     const at = 1700000000000;
     const report = async (source: "process" | "osc7501" | "screen" | "hook", label: string) => {
       const screen = source === "screen";

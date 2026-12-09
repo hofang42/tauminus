@@ -319,3 +319,8 @@ fn unseen(c: char) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(target_os = "linux")]
+mod worker;
+#[cfg(target_os = "linux")]
+pub use worker::worker_command;

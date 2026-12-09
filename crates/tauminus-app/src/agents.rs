@@ -95,6 +95,7 @@
 //! created on its server in that second. A lost link is O(R) over the records. The list streams as changes: a
 //! subscriber gets every row once, then one change per update.
 
+pub mod orchestration;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -315,6 +316,8 @@ pub struct AgentRow {
     pub question: Option<(HostTime, tauminus_domain::osc_status::AgentQuestion)>,
     /// The stream that shows the session now, `None` while detached.
     pub attached: Option<SessionId>,
+    /// Current foreground stream whose user may withdraw its run grant.
+    pub orchestration_stream: Option<SessionId>,
     /// The result is Completed or Failed and this device has not shown it.
     pub unseen: bool,
     /// The same result against the phone layout's seen mark.
@@ -736,6 +739,7 @@ pub struct StartRequest {
 
 #[derive(Debug, Clone)]
 struct Record {
+    orchestration: Option<Arc<orchestration::Parent>>,
     agent: Option<LaunchToken>,
     /// The pane the agent runs in and the pid of its process, where a cancel
     /// goes.
@@ -887,6 +891,7 @@ impl HeldHost {
 
 #[derive(Debug, Default)]
 struct Book {
+    orchestration: orchestration::Registry,
     /// Rows with a fresh confirmation but no visible activity change.
     pending_confirmations: HashSet<SessionKey>,
     /// Journal items for launches that have no record yet, by host. See
@@ -1084,6 +1089,9 @@ impl Book {
         }
         record.attached = None;
         record.state = record.state.mark_stale();
+        if let Some(parent) = record.orchestration.take() {
+            self.orchestration.revoke(&parent);
+        }
         self.prompt_tickets.remove(&session);
         self.by_stream.remove(&session);
         self.attached -= 1;
@@ -1153,6 +1161,7 @@ impl Book {
                     .then(|| (*asked, text.clone()))
                 }),
             attached: record.attached,
+            orchestration_stream: record.orchestration.as_ref().and(record.attached),
             unseen: record.state.is_unseen(record.seen_serial[0]),
             phone_unseen: record.state.is_unseen(record.seen_serial[1]),
             cancel_report: record.cancel_report,
@@ -1368,6 +1377,7 @@ impl AgentSessions {
                 launch_cli: Some(request.cli),
                 launch_mode: started.mode,
                 guarded_full_access: false,
+                orchestration: None,
                 project: request.project,
                 folder: request.folder,
                 state: AgentState::launched(HostTime::default()),
@@ -1412,6 +1422,7 @@ impl AgentSessions {
                             launch_cli: Some(found.cli),
                             launch_mode: found.started.mode,
                             guarded_full_access: false,
+                            orchestration: None,
                             project: found.project,
                             folder: found.folder,
                             state: AgentState::launched(HostTime::default()),
@@ -1505,6 +1516,7 @@ impl AgentSessions {
                 launch_cli: Some(start.cli),
                 launch_mode: started.mode,
                 guarded_full_access: false,
+                orchestration: None,
                 project,
                 folder: start.folder,
                 state: AgentState::launched(HostTime::default()),
@@ -1548,6 +1560,7 @@ impl AgentSessions {
                 launch_cli: None,
                 launch_mode: None,
                 guarded_full_access: false,
+                orchestration: None,
                 project,
                 folder: None,
                 state: AgentState::discovered(HostTime::default()),
@@ -1599,6 +1612,7 @@ impl AgentSessions {
                 launch_cli: None,
                 launch_mode: None,
                 guarded_full_access: false,
+                orchestration: None,
                 project: None,
                 folder: None,
                 state: AgentState::discovered(HostTime::default()),
@@ -1647,6 +1661,17 @@ impl AgentSessions {
         resync: bool,
     ) -> Result<SessionKey, AgentError> {
         let mut book = self.book();
+        if record.orchestration.is_some()
+            && (book.records.contains_key(&key)
+                || record
+                    .agent
+                    .as_ref()
+                    .is_some_and(|token| book.by_agent.contains_key(token))
+                || book.orchestration.is_worker(&key)
+                || book.lost.contains(&key.host))
+        {
+            return Err(AgentError::Duplicate);
+        }
         // A start (or the runtime's adoption of an unconfirmed one) of a launch the
         // session's row already has, which the restart discovery made from the
         // session's marker and its pane's tag: the launch identity matches, so the
@@ -1786,7 +1811,14 @@ impl AgentSessions {
     /// [`AgentError::NotFound`].
     pub fn remove(&self, key: &SessionKey) -> Result<(), AgentError> {
         let mut book = self.book();
+        self.remove_locked(&mut book, key)
+    }
+
+    fn remove_locked(&self, book: &mut Book, key: &SessionKey) -> Result<(), AgentError> {
         let record = book.records.remove(key).ok_or(AgentError::NotFound)?;
+        if let Some(parent) = record.orchestration.as_ref() {
+            book.orchestration.revoke(parent);
+        }
         if record.witness != 0
             && let Some(number) = tmux_session_number(key)
         {
@@ -1836,12 +1868,16 @@ impl AgentSessions {
                 && !record.guarded_full_access
             {
                 record.guarded_full_access = true;
+                if let Some(parent) = record.orchestration.take() {
+                    parent.end();
+                }
                 changed.push(key.clone());
                 if let Some(token) = &record.agent {
                     tokens.push(token.clone());
                 }
             }
         }
+        book.orchestration.host_guarded(host);
         for key in &changed {
             self.publish(&mut book, key);
         }
@@ -2518,6 +2554,14 @@ impl AgentSessions {
 
     fn lose(&self, book: &mut Book, host: &HostRef) {
         book.lost.insert(host.clone());
+        for (key, record) in &mut book.records {
+            if &key.host == host
+                && let Some(parent) = record.orchestration.take()
+            {
+                parent.end();
+            }
+        }
+        book.orchestration.link_lost(host);
         self.mark_host(book, host, AgentState::mark_stale);
         // Nothing reads the host's panes now: the rows say so at once, and the
         // process check says it again with its first answer after the link.
@@ -2604,6 +2648,18 @@ impl AgentSessions {
         conversation: Option<AgentRef>,
         launch_mode: Option<AgentMode>,
     ) -> Result<SessionKey, AgentError> {
+        self.record_plain_scoped(request, key, token, conversation, launch_mode, None)
+    }
+
+    fn record_plain_scoped(
+        &self,
+        request: StartRequest,
+        key: SessionKey,
+        token: LaunchToken,
+        conversation: Option<AgentRef>,
+        launch_mode: Option<AgentMode>,
+        orchestration: Option<Arc<orchestration::Parent>>,
+    ) -> Result<SessionKey, AgentError> {
         self.record_started(
             key,
             Record {
@@ -2613,6 +2669,7 @@ impl AgentSessions {
                 launch_cli: Some(request.cli),
                 launch_mode,
                 guarded_full_access: false,
+                orchestration,
                 project: request.project,
                 folder: request.folder,
                 state: AgentState::launched(HostTime::default()),
@@ -2685,6 +2742,11 @@ impl AgentSessions {
         let before = record.attached.replace(id);
         if before != Some(id) {
             record.question = None;
+        }
+        if before.is_some_and(|old| old != id)
+            && let Some(parent) = record.orchestration.take()
+        {
+            book.orchestration.revoke(&parent);
         }
         if let Some(before) = before {
             book.prompt_tickets.remove(&before);
@@ -3654,10 +3716,12 @@ impl AgentSessions {
 
     fn stream_closed(&self, session: SessionId, lost: bool) {
         let mut book = self.book();
+        if !lost {
+            book.orchestration.worker_exited(session);
+        }
         if let Some(key) = book.detach_current(session) {
             if !lost && key.instance.kind() == tauminus_domain::RuntimeKind::Plain {
-                drop(book);
-                let _ = self.remove(&key);
+                let _ = self.remove_locked(&mut book, &key);
                 return;
             }
             self.publish(&mut book, &key);

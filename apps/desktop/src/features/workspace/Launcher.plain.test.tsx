@@ -16,11 +16,12 @@ import { originOf } from "./origin.ts";
 
 it.each([
   { hostId: null, custom: false },
+  { hostId: null, custom: false, orchestration: true },
   { hostId: "build-id", custom: false },
   { hostId: "build-id", custom: true },
 ])(
   "opens one foreground PTY from New tab on $hostId (custom $custom)",
-  async ({ hostId, custom }) => {
+  async ({ hostId, custom, orchestration }) => {
     const preflight = new FakeInventory();
     await preflight.run(hostId);
     const settings = fakeSettings();
@@ -45,7 +46,21 @@ it.each([
     });
     const target = hostId
       ? { kind: "host" as const, hostId, hostLabel: "build" }
-      : { kind: "local" as const };
+      : orchestration
+        ? {
+            kind: "project" as const,
+            project: {
+              id: "coding",
+              host: null,
+              hostKnown: true,
+              path: "/work",
+              name: "Coding",
+              origin: { kind: "manual" as const },
+              order: 0,
+              home: false,
+            },
+          }
+        : { kind: "local" as const };
     const newTab = vi.spyOn(app.workspace, "newTab").mockReturnValue({ ok: true });
     vi.spyOn(app.tabs, "launchPlace").mockReturnValue({
       host: hostId ?? "This computer",
@@ -66,7 +81,14 @@ it.each([
         />,
       );
       await view
-        .getByRole("menuitem", { name: custom ? "Custom command" : "Codex", exact: true })
+        .getByRole("menuitem", {
+          name: orchestration
+            ? /^Start Codex with orchestration/
+            : custom
+              ? "Custom command"
+              : "Codex",
+          exact: !orchestration,
+        })
         .click();
       await vi.waitFor(() => expect(newTab).toHaveBeenCalledOnce());
       const [placement, spec] = newTab.mock.calls[0]!;
@@ -90,6 +112,7 @@ it.each([
         executable: custom ? "/tools/test agent" : null,
         args: hostId ? ["--model", "my model"] : [],
       });
+      expect(fakeAgents.starts.at(-1)?.orchestration).toBe(orchestration);
       await expect(fakeSessions.open(spec, { cols: 80, rows: 24 }, events)).rejects.toThrow(
         "New tab",
       );

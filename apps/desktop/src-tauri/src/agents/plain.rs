@@ -22,6 +22,8 @@ use crate::ipc::{
     ChannelSink, CommandError, ErrorCode, GridSize, OutputChunk, SessionExit, SessionHandle,
 };
 
+#[cfg(target_os = "linux")]
+mod orchestration;
 mod windows;
 
 #[derive(Serialize, Type)]
@@ -209,11 +211,13 @@ pub(crate) async fn agent_open_plain(
     preflight: State<'_, crate::preflight::PreflightState>,
     hosts: State<'_, crate::hosts::Hosts>,
     links: State<'_, Arc<crate::host_links::SavedLinks>>,
-    request: AgentStartView,
+    projects: State<'_, crate::projects::ProjectsState>,
+    mut request: AgentStartView,
     size: GridSize,
     on_output: Channel<OutputChunk>,
     on_exit: Channel<SessionExit>,
 ) -> Result<PlainAgentOpened, CommandError> {
+    let orchestrated = request.orchestration.take().unwrap_or(false);
     let mut request: StartRequest = request.try_into()?;
     let size = TerminalSize::try_from(size)?;
     let host = request.host.clone();
@@ -257,10 +261,56 @@ pub(crate) async fn agent_open_plain(
     // Every size limit is checked before a session slot is taken.
     let launch_mode = plan.mode;
     let launch = start_of(plan, &host, family, request.folder.as_deref())?;
+    let mut native_parent = None;
+    if orchestrated {
+        if host != HostRef::Local || !cfg!(target_os = "linux") {
+            return Err(launch_error(
+                "This host has no authenticated foreground worker channel.",
+            ));
+        }
+        let project = request
+            .project
+            .as_ref()
+            .ok_or_else(|| launch_error("Choose a saved project for this run."))?;
+        let folder = request
+            .folder
+            .as_deref()
+            .ok_or_else(|| launch_error("Choose the saved project folder."))?;
+        let mode = launch_mode
+            .ok_or_else(|| launch_error("The launch adapter cannot verify this agent's mode."))?;
+        let saved = tauminus_app::agents::orchestration::RunProject::hold(
+            projects.projects()?,
+            project,
+            &host,
+            folder,
+        )
+        .await
+        .map_err(launch_error)?;
+        native_parent = Some((saved, mode));
+    }
+    #[cfg(target_os = "linux")]
+    let (launch, receiver) = if orchestrated {
+        let (launch, receiver) = orchestration::Receiver::prepare(launch)?;
+        (launch, Some(receiver))
+    } else {
+        (launch, None)
+    };
     let session_slot = sessions.reserve()?;
     let (stream, mut meta) = launch
         .open(&shells, &preflight, &host, link.as_ref(), size)
         .await?;
+    #[cfg(target_os = "linux")]
+    let receiver = receiver
+        .map(|receiver| {
+            stream
+                .terminator
+                .local_run_peer()
+                .map(|peer| (receiver, peer))
+                .ok_or_else(|| {
+                    launch_error("The foreground PTY cannot authenticate worker commands.")
+                })
+        })
+        .transpose()?;
     meta.agent = true;
     let (sink, handle) = agents.sessions.sink(ChannelSink {
         output: on_output,
@@ -274,14 +324,35 @@ pub(crate) async fn agent_open_plain(
         key: (&key).into(),
         conversation: conversation.as_ref().map(|id| id.as_str().to_owned()),
     };
-    if let Err(error) =
-        agents
+    let registered = match &native_parent {
+        Some((saved, mode)) => agents
+            .sessions
+            .record_parent_run(
+                tauminus_app::agents::orchestration::ParentOpened {
+                    request,
+                    key: key.clone(),
+                    launch: token,
+                    conversation,
+                    mode: *mode,
+                    stream: session,
+                },
+                saved,
+            )
+            .map(Some)
+            .map_err(launch_error),
+        None => agents
             .sessions
             .record_plain(request, key.clone(), token, conversation, launch_mode)
-    {
-        let _ = sessions.close(session);
-        return Err(error.into());
-    }
+            .map(|_| None)
+            .map_err(CommandError::from),
+    };
+    let grant = match registered {
+        Ok(grant) => grant,
+        Err(error) => {
+            let _ = sessions.close(session);
+            return Err(error);
+        }
+    };
     if let Err(error) = agents.sessions.stream_started_replaying(
         agent_slot,
         session,
@@ -300,8 +371,41 @@ pub(crate) async fn agent_open_plain(
         let _ = agents.sessions.remove(&key);
         return Err(error.into());
     }
+    #[cfg(target_os = "linux")]
+    if let (Some((receiver, peer)), Some(grant), crate::projects::ProjectsState::Ready(projects)) =
+        (receiver, grant, &*projects)
+    {
+        let worker = orchestration::WorkerLauncher {
+            projects: Arc::clone(projects),
+            shells: shells.inner().clone(),
+            sessions: Arc::clone(sessions.inner()),
+            agents: Arc::clone(&agents.sessions),
+            screens: Arc::clone(&agents.screens),
+            inventory: Arc::clone(preflight_book),
+            helper: Arc::clone(&agents.sources.helper),
+            size,
+        };
+        tauri::async_runtime::spawn(receiver.serve(peer, grant, worker));
+    }
+    #[cfg(not(target_os = "linux"))]
+    drop(grant);
     Ok(opened)
 }
+
+/// Revoke the grant of this exact non-reused foreground stream, if it is still current.
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn agent_revoke_orchestration(
+    agents: State<'_, AgentsState>,
+    session: SessionHandle,
+) -> bool {
+    agents
+        .sessions
+        .revoke_foreground_orchestration(session.into())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod orchestration_tests;
 
 #[cfg(test)]
 mod tests {

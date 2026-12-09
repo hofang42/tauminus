@@ -121,6 +121,21 @@ export function AgentSessionInfo({ shell, tab }: { shell: Workbench; tab: Tab })
         {fields("Last confirmed", time(row?.source ? row.confirmedMs : null))}
         {row?.stale && fields("Freshness", "Cached")}
       </dl>
+      {row?.orchestrationStream != null && (
+        <button
+          type="button"
+          onClick={() => {
+            const stream = row.orchestrationStream;
+            if (stream != null)
+              void shell
+                .agents()
+                .then((client) => client.revokeOrchestration(stream))
+                .catch(() => shell.hosts.notify("Could not revoke this run?s orchestration."));
+          }}
+        >
+          Revoke orchestration
+        </button>
+      )}
       <h3 className="mt-4 mb-1.5 text-[12px] font-semibold tracking-wide text-muted uppercase">
         Explain status
       </h3>

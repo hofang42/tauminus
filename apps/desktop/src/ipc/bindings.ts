@@ -377,6 +377,8 @@ export const commands = {
 	 *  stream; no detached terminal or persistent runtime identity is created.
 	 */
 	agentOpenPlain: (request: AgentStartView, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<PlainAgentOpened, CommandError>(__TAURI_INVOKE("agent_open_plain", { request, size, onOutput, onExit })),
+	/**  Revoke the grant of this exact non-reused foreground stream, if it is still current. */
+	agentRevokeOrchestration: (session: SessionHandle) => __TAURI_INVOKE<boolean>("agent_revoke_orchestration", { session }),
 	/**
 	 *  Streams the Agents list of every host: every row, then each change.
 	 *  A lost link marks rows stale and never removes one.
@@ -1294,6 +1296,7 @@ export type AgentRowView_Deserialize = {
 	/**  When the host last confirmed the status, including a repeated report. */
 	confirmedMs: number | null,
 	attached: boolean,
+	orchestrationStream?: SessionHandle | null,
 	/**  A Completed or Failed result this device has not shown. */
 	unseen: boolean,
 	/**  Present for a result the phone has not shown. */
@@ -1351,6 +1354,7 @@ export type AgentRowView_Serialize = {
 	/**  When the host last confirmed the status, including a repeated report. */
 	confirmedMs: number | null,
 	attached: boolean,
+	orchestrationStream?: SessionHandle | null,
 	/**  A Completed or Failed result this device has not shown. */
 	unseen: boolean,
 	/**  Present for a result the phone has not shown. */
@@ -1382,6 +1386,8 @@ export type AgentStartView = {
 	args: string[],
 	projectId: string | null,
 	folder: string | null,
+	/**  Explicit opt-in for this newly opened foreground run. */
+	orchestration?: boolean | null,
 	/**  The executable of a custom command. */
 	executable: string | null,
 };

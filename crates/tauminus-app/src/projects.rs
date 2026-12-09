@@ -800,6 +800,14 @@ impl Projects {
         })
     }
 
+    /// Fence project-list writers across the launch of an explicitly scoped foreground agent.
+    pub(crate) async fn hold_run_project(
+        &self,
+        id: &ProjectId,
+    ) -> Result<(crate::ports::StoreLock, Option<Project>), StoreError> {
+        self.store.hold_project(id).await
+    }
+
     /// Reads the current stored project without probing its folder.
     pub fn find(&self, id: &ProjectId) -> Result<Project, ProjectsError> {
         if let Some(home) = self.home.as_ref().filter(|_| id.is_home()) {

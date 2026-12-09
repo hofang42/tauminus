@@ -1,0 +1,51 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Foreground agent commands. The socket path locates the parent receiver. Its native
+//! PTY identity check grants access; the CLI never sends a parent, project, host or mode.
+
+pub fn worker_command(args: &[String]) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind, Read, Write};
+    use std::net::Shutdown;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+    let request = match args {
+        [worker, status] if worker == "worker" && status == "status" => "status\n".to_owned(),
+        [worker, start, cli]
+            if worker == "worker"
+                && start == "start"
+                && matches!(
+                    cli.as_str(),
+                    "claude-code" | "codex" | "opencode" | "gemini-cli"
+                ) =>
+        {
+            format!("start {cli}\n")
+        }
+        _ => {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "usage: tauminus worker status | tauminus worker start <agent>",
+            ));
+        }
+    };
+    let address = std::env::var_os("TAUMINUS_PARENT_SOCKET")
+        .ok_or_else(|| Error::other("This run has no orchestration channel."))?;
+    let mut socket = UnixStream::connect(address)?;
+    socket.set_read_timeout(Some(Duration::from_secs(30)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+    socket.write_all(request.as_bytes())?;
+    socket.shutdown(Shutdown::Write)?;
+    let mut response = String::new();
+    socket.take(4096).read_to_string(&mut response)?;
+    if response == "ok\n" || response.starts_with("ok ") {
+        Ok(response)
+    } else {
+        Err(Error::other(
+            response
+                .strip_prefix("error ")
+                .unwrap_or("Parent refused the request.")
+                .trim()
+                .to_owned(),
+        ))
+    }
+}

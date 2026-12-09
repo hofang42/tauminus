@@ -41,6 +41,7 @@ export type {
  * Unknown. The launcher, Settings and the Agents list read it.
  */
 export interface AgentsClient {
+  revokeOrchestration(stream: number): Promise<boolean>;
   hookEntries(host: string | null): Promise<HookEntryView[]>;
   removeHook(host: string | null, id: string): Promise<void>;
   /**
@@ -150,6 +151,7 @@ function share(): Shared {
 }
 
 export const tauriAgents: AgentsClient = {
+  revokeOrchestration: (stream) => commands.agentRevokeOrchestration(stream),
   hookEntries: (host) => unwrap(commands.agentHookEntries(host)),
   removeHook: async (host, id) => {
     await unwrap(commands.agentHookRemove(host, id, true));

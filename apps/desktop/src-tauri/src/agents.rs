@@ -1582,6 +1582,8 @@ pub(crate) struct AgentRowView {
     /// When the host last confirmed the status, including a repeated report.
     pub(crate) confirmed_ms: f64,
     pub(crate) attached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) orchestration_stream: Option<crate::ipc::SessionHandle>,
     /// A Completed or Failed result this device has not shown.
     pub(crate) unseen: bool,
     /// Present for a result the phone has not shown.
@@ -1658,6 +1660,9 @@ impl From<&AgentRow> for AgentRowView {
             changed_ms,
             confirmed_ms,
             attached: row.attached.is_some(),
+            orchestration_stream: row
+                .orchestration_stream
+                .and_then(|s| crate::ipc::SessionHandle::try_from(s).ok()),
             unseen: row.unseen,
             phone_unseen: row.phone_unseen.then_some(true),
             cancel_report: row.cancel_report,
@@ -1743,6 +1748,9 @@ pub(crate) struct AgentStartView {
     pub(crate) args: Vec<String>,
     pub(crate) project_id: Option<String>,
     pub(crate) folder: Option<String>,
+    /// Explicit opt-in for this newly opened foreground run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) orchestration: Option<bool>,
     /// The executable of a custom command.
     pub(crate) executable: Option<String>,
 }
@@ -1752,6 +1760,11 @@ impl TryFrom<AgentStartView> for StartRequest {
 
     fn try_from(view: AgentStartView) -> Result<Self, CommandError> {
         let invalid = |what: String| CommandError::new(ErrorCode::InvalidArgument, what);
+        if view.orchestration == Some(true) {
+            return Err(invalid(
+                "Orchestration requires a foreground launch.".into(),
+            ));
+        }
         Ok(Self {
             host: host_ref(view.host_id.as_deref())?,
             cli: AgentCli::from_id(&view.cli)

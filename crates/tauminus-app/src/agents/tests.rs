@@ -3397,6 +3397,7 @@ async fn every_ordering_of_rows_losses_and_regains_leaves_each_row_as_stale_as_i
 }
 
 mod streams {
+    include!("orchestration_tests.rs");
     use std::sync::Mutex;
 
     use tauminus_domain::TerminalSize;

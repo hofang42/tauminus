@@ -1,0 +1,39 @@
+name: Foreground receiver verification
+on:
+  push:
+    branches: [verify/689-native-receiver-dec10]
+permissions:
+  contents: read
+concurrency:
+  group: verify-689-parent-receiver
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth tmux
+          mkdir -p apps/desktop/dist
+          rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: native-receiver-689
+      - name: Kernel peer and worker accounting
+        run: |
+          cargo test --locked -p tauminus-pty --lib orchestration -- --test-threads=1
+          cargo test --locked -p tauminus-app --lib orchestration -- --test-threads=1
+      - name: Native foreground worker and bindings
+        run: |
+          xvfb-run --auto-servernum cargo test --locked -p tauminus-desktop --lib orchestration_foreground_command -- --test-threads=1 --nocapture
+          cargo xtask bindings
+          git diff -- apps/desktop/src/ipc/bindings.ts
