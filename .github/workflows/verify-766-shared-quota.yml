@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Verify shared checkout quota
+on:
+  push:
+    branches: [verify/766-shared-quota-35171021]
+permissions:
+  contents: read
+jobs:
+  receivers:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: '1'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8458b74671aa0c44fc3088a3d23bac7dcb5599c7
+          persist-credentials: false
+      - name: Verify source and install desktop test dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = '8458b74671aa0c44fc3088a3d23bac7dcb5599c7'
+          mkdir -p apps/desktop/dist
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev xvfb xauth
+          rustup show active-toolchain || rustup toolchain install
+      - name: Test shared admission and recovery with local provider fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- cloud::quota::tests:: cloud::machines::tests:: cloud::azure::tests:: --test-threads=1 --color never | tee "$RUNNER_TEMP/quota.log"
+          grep -Fx 'test cloud::quota::tests::aws_in_flight_and_ambiguous_after_restart_block_azure_until_the_native_token_settles ... ok' "$RUNNER_TEMP/quota.log"
+          grep -Fx 'test cloud::quota::tests::a_replaced_ec2_receipt_and_a_live_azure_checkout_retain_their_slots ... ok' "$RUNNER_TEMP/quota.log"
