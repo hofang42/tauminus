@@ -28,12 +28,12 @@ jobs:
       - name: Check out the task-loop integration
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ca5e9edc91385d15b185c99833293431a0b915ba
+          ref: 49be4dced1c50e7697e966095abfa82f069f7f2d
           persist-credentials: false
 
       - name: Verify the source and prepare an empty Cargo target
         run: |
-          test "$(git rev-parse HEAD)" = 'ca5e9edc91385d15b185c99833293431a0b915ba'
+          test "$(git rev-parse HEAD)" = '49be4dced1c50e7697e966095abfa82f069f7f2d'
           test ! -e "$CARGO_TARGET_DIR"
           mkdir "$CARGO_TARGET_DIR"
           mkdir -p apps/desktop/dist
@@ -68,11 +68,11 @@ jobs:
           cargo test --locked -p tauminus-app --lib -- recording::tests review_feedback | tee "$RUNNER_TEMP/app.log"
           cargo test --locked -p tauminus-agents --lib -- journal::tests | tee "$RUNNER_TEMP/journal.log"
           cargo test --locked -p tauminus-pty --lib -- setup worktree_move_holds_the_checkout_locks_until_its_child_exits | tee "$RUNNER_TEMP/pty.log"
-          xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- project_worktree_setup project_task_worktree_removal project_task_worktree_creates task_feedback_verifies linear_picker task_diff command_lists_agree export_typescript_bindings main_webview_cannot_invoke only_the_attached_launch | tee "$RUNNER_TEMP/desktop.log"
+          xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- project_worktree_setup project_task_worktree_removal project_task_worktree_creates project_task_changes project_task_port_observes saved_project_ownership_orders_task_checkout task_feedback_verifies linear_picker task_diff command_lists_agree export_typescript_bindings main_webview_cannot_invoke only_the_attached_launch | tee "$RUNNER_TEMP/desktop.log"
           grep -F 'only_the_recorded_launch_receives_durable_decisions_and_observed_tools ... ok' "$RUNNER_TEMP/app.log"
           grep -F 'a_stream_becomes_evidence_with_the_position_after_each_line ... ok' "$RUNNER_TEMP/journal.log"
           grep -F 'worktree_move_holds_the_checkout_locks_until_its_child_exits ... ok' "$RUNNER_TEMP/pty.log"
-          for test in project_worktree_setup_runs_only_the_reviewed_commands_in_the_new_checkout project_worktree_setup_ignores_another_repositories_git_environment project_task_worktree_removal_leaves_a_switched_branch_at_its_original_path task_feedback_verifies_checkout_project_and_pull_request_head only_the_attached_launch_and_current_journal_reach_the_sealed_recording command_lists_agree export_typescript_bindings; do
+          for test in project_task_changes_read_the_selected_checkout_and_reject_its_replacement project_task_port_observes_a_real_loopback_conflict_for_the_selected_checkout project_worktree_setup_runs_only_the_reviewed_commands_in_the_new_checkout project_worktree_setup_ignores_another_repositories_git_environment project_task_worktree_removal_leaves_a_switched_branch_at_its_original_path task_feedback_verifies_checkout_project_and_pull_request_head only_the_attached_launch_and_current_journal_reach_the_sealed_recording command_lists_agree export_typescript_bindings; do
             grep -F "$test ... ok" "$RUNNER_TEMP/desktop.log"
           done
           git diff --exit-code -- apps/desktop/src/ipc/bindings.ts
