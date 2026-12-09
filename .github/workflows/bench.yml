@@ -135,6 +135,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          foreach ($i in 0..7) {
+            $marker = "win224$i"
+            $reply = & ./target/release/xtask.exe flood text 0 $marker
+            if ($LASTEXITCODE -ne 0 -or $reply -notlike "flood-done $marker *") {
+              throw "The flood receiver did not acknowledge $marker"
+            }
+          }
           pwsh ci/bench.ps1 target/release/tauminus-desktop.exe target/release bench-out
           exit $LASTEXITCODE
 

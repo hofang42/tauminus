@@ -765,14 +765,12 @@ export async function finishBenchmark(
       document.head.append(style);
       if (treatment === "covered") slot.style.visibility = "hidden";
       try {
-        const marker = "win224-" + index;
+        const marker = "win224" + index;
         const result = await editorBenchmark(shell, slot, neighbour, async () => {
           type(neighbour, "xtask flood text 100 " + marker);
           if (!(await waitFor(() => floodFinished(neighbour, marker), 300_000)))
             throw new Error("The 100 MiB flood did not finish: " + marker);
         }, false);
-        if (result.errors.length || result.keys?.n !== 100)
-          throw new Error("Incomplete editor trial " + index + ": " + result.errors.join(", "));
         if (index === 0) editor = result;
         // Each note fits through cmd.exe independently. Wait for the same
         // shell to acknowledge it before beginning the next full trial.
@@ -783,6 +781,8 @@ export async function finishBenchmark(
           return !!lines.at(-1)?.trim() && lines.slice(0, -1).some((line) => line.trim() === "flood-done " + receipt);
         }, 30_000)))
           throw new Error("The shell did not acknowledge trial " + index);
+        if (result.errors.length || result.keys?.n !== 100)
+          throw new Error("Incomplete editor trial " + index + ": " + result.errors.join(", "));
       } finally {
         slot.style.visibility = original;
         style.remove();
