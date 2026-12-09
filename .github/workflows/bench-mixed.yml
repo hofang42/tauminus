@@ -3,55 +3,67 @@
 name: Mixed-load bench
 on:
   workflow_dispatch:
-  push:
-    branches: ["measure/mixed-load/**"]
-
 permissions:
   contents: read
-
 jobs:
   linux:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Test coverage and budget boundaries
-        run: python3 -B ci/bench_mixed_test.py
-      - name: Install the native desktop and loopback fixture dependencies
+      - name: Install native and loopback fixture dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev \
-            libayatana-appindicator3-dev librsvg2-dev xvfb dbus openssh-server pv
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev xvfb dbus openssh-server pv
           sudo install -d -m 0755 /run/sshd
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Build the release benchmark
+      - name: Build the pinned application and region counters
         env:
           VITE_TAUMINUS_BENCH: "1"
+          BASE: d70ccb41083724d4d01fb50c33562317f2b61e63
         run: |
-          cd apps/desktop
+          set -eu
+          cp ci/bench_libpas_regions.py "$RUNNER_TEMP/regions.py"
+          cp ci/bench_row_receiver.diff "$RUNNER_TEMP/receiver.diff"
+          gcc -O1 -D_FORTIFY_SOURCE=2 -Wall -Wextra -Werror -fPIC -shared ci/bench_libpas_labels.c -ldl -o "$RUNNER_TEMP/labels.so"
+          sudo install -m 0755 "$RUNNER_TEMP/labels.so" /usr/lib/x86_64-linux-gnu/libtm231regions.so
+          gcc -Wall -Wextra -Werror -O0 -DFIXTURE_LIBRARY -fPIC -shared ci/bench_libpas_smoke.c -o "$RUNNER_TEMP/libjavascriptcoregtk-4.1.so"
+          gcc -Wall -Wextra -Werror -O0 ci/bench_libpas_smoke.c -L"$RUNNER_TEMP" -l:libjavascriptcoregtk-4.1.so -o "$RUNNER_TEMP/WebKitWebProcess"
+          LD_LIBRARY_PATH="$RUNNER_TEMP" LD_PRELOAD="$RUNNER_TEMP/labels.so" "$RUNNER_TEMP/WebKitWebProcess"
+          git fetch --no-tags --depth=1 origin "$BASE"
+          git switch --detach "$BASE"
+          git apply "$RUNNER_TEMP/receiver.diff"
+          python3 -B ci/bench_mixed_test.py
           pnpm install --frozen-lockfile
-          pnpm exec vite build --mode bench-mixed
-          cd ../..
+          (cd apps/desktop && pnpm exec vite build --mode bench-mixed)
           cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol -p xtask
-      - name: Measure the desktop with only loopback networking
+          mkdir mixed-out
+          { git rev-parse HEAD; sha256sum target/release/tauminus-desktop; dpkg-query -W libjavascriptcoregtk-4.1-0 libwebkit2gtk-4.1-0; uname -r; } > mixed-out/provenance.txt
+      - name: Measure residency and unchanged mixed-load budgets
         env:
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
         run: |
-          sudo --preserve-env=WEBKIT_DISABLE_DMABUF_RENDERER unshare --net bash -eu -c '
-            ip link set lo up
-            exec runuser -u "$1" -- xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
-              python3 -B ci/bench_mixed.py target/release/tauminus-desktop target/release/xtask mixed-out
-          ' bash "$(id -un)"
-      - name: Keep timestamps, measurements and logs
+          set -eu
+          result=0
+          for round in tagged-1 plain tagged-2; do
+            so=""
+            if [[ "$round" == tagged-* ]]; then so=/usr/lib/x86_64-linux-gnu/libtm231regions.so; fi
+            sudo --preserve-env=WEBKIT_DISABLE_DMABUF_RENDERER unshare --net bash -eu -c '
+              ip link set lo up
+              exec runuser -u "$1" -- xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- env TAUMINUS_DIAG_LIBRARY="$4" python3 -B "$2" target/release/tauminus-desktop target/release/xtask "$3"
+            ' bash "$(id -un)" "$RUNNER_TEMP/regions.py" "mixed-out/$round" "$so" || result=1
+          done
+          exit "$result"
+      - name: Retain residency observations and workload evidence
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: mixed-load-linux
+          name: mixed-load-linux-libpas-residency
           path: mixed-out
           if-no-files-found: ignore
