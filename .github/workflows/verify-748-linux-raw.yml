@@ -1,4 +1,4 @@
-name: Verify Raw handoff for PR 748
+name: Verify confirmed Close during Raw handoff for PR 748
 on:
   push:
     branches: [verify/748-linux-raw-b6b968f8]
@@ -9,8 +9,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
-      BASE: b6b968f860361ef7fbcd6ec0ae42e4dccbec4a45
-      CANDIDATE: 6fe2a314d0f56c2d70dac9006835215f0801e373
+      BASE: e0ad28245ce78c76976b4d9dc8c47904ea5809de
+      CANDIDATE: 891ccbf1035ac847c0fcdd598924eb9afb645b66
       CARGO_BUILD_JOBS: "3"
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -24,7 +24,8 @@ jobs:
       - name: Prepare native fixtures
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          git fetch --depth=2 origin refs/heads/verify/source-748-raw-close
+          test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
           test "$(git rev-parse "$CANDIDATE^")" = "$BASE"
           git worktree add --detach product "$CANDIDATE"
           mkdir -p evidence product/apps/desktop/dist
@@ -36,37 +37,40 @@ jobs:
         with:
           workspaces: product
           shared-key: native-chat-748
-      - name: Reproduce premature Raw return on the original peer
+      - name: Reproduce Close waiting on the original Raw switch
         working-directory: product
         run: |
           set -euo pipefail
           peer=apps/desktop/src-tauri/src/agents/chat/peer.rs
           tests=apps/desktop/src-tauri/src/agents/chat/tests.rs
-          git restore --source="$BASE" -- "$peer"
+          chat=apps/desktop/src-tauri/src/agents/chat.rs
+          git restore --source="$BASE" -- "$peer" "$chat"
+          test "$(git hash-object "$chat")" = "$(git rev-parse "$BASE:$chat")"
           test "$(git hash-object "$peer")" = "$(git rev-parse "$BASE:$peer")"
           test "$(git hash-object "$tests")" = "$(git rev-parse "$CANDIDATE:$tests")"
-          sha256sum "$peer" "$tests" | tee ../evidence/red.sha256
+          sha256sum "$peer" "$chat" "$tests" | tee ../evidence/red.sha256
           cargo test --locked -p tauminus-desktop --lib --no-run
           set +e
           timeout 150 xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- agents::chat::tests::actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation --exact --nocapture 2>&1 | tee ../evidence/red.log
           code=${PIPESTATUS[0]}
           set -e
           test "$code" -eq 101
-          grep -F "Raw must keep the written turn alive" ../evidence/red.log
+          grep -F "confirmed Close must finish while replay is withheld" ../evidence/red.log
       - name: Exercise every native chat case on the candidate
         working-directory: product
         run: |
           set -euo pipefail
           peer=apps/desktop/src-tauri/src/agents/chat/peer.rs
           tests=apps/desktop/src-tauri/src/agents/chat/tests.rs
-          git restore --source="$CANDIDATE" -- "$peer"
+          chat=apps/desktop/src-tauri/src/agents/chat.rs
+          git restore --source="$CANDIDATE" -- "$peer" "$chat"
           git diff --exit-code
-          sha256sum "$peer" "$tests" | tee ../evidence/green.sha256
-          rustfmt --check --edition 2024 --config skip_children=true "$peer" "$tests"
+          sha256sum "$peer" "$chat" "$tests" | tee ../evidence/green.sha256
+          rustfmt --check --edition 2024 --config skip_children=true "$peer" "$chat" "$tests" apps/desktop/src-tauri/src/ipc_tests.rs
           cargo test --locked -p tauminus-desktop --lib --no-run
           timeout 180 xvfb-run -a cargo test --locked -p tauminus-desktop --lib agents::chat:: -- --test-threads=1 --nocapture 2>&1 | tee ../evidence/green.log
           grep -E 'test result: ok\. [1-9][0-9]* passed; 0 failed' ../evidence/green.log
-      - name: Check peer Clippy diagnostics
+      - name: Check native chat Clippy diagnostics
         working-directory: product
         run: |
           set -euo pipefail
@@ -76,10 +80,10 @@ jobs:
           findings = []
           for line in open("../evidence/clippy.jsonl"):
               message = json.loads(line).get("message", {})
-              if message.get("level") in ("warning", "error") and any(s["is_primary"] and s["file_name"].endswith("/agents/chat/peer.rs") for s in message.get("spans", [])):
+              if message.get("level") in ("warning", "error") and any(s["is_primary"] and s["file_name"].endswith(("/agents/chat.rs","/agents/chat/peer.rs")) for s in message.get("spans", [])):
                   findings.append(message["rendered"])
           for finding in findings: print(finding)
-          print(f"peer.rs diagnostics: {len(findings)}")
+          print(f"chat.rs and peer.rs diagnostics: {len(findings)}")
           assert not findings
           PY
       - name: Save native evidence
