@@ -1,0 +1,57 @@
+--- a/apps/desktop/src/features/terminal/controller.ts
++++ b/apps/desktop/src/features/terminal/controller.ts
+@@ -317,6 +317,9 @@
+
+ export class TerminalController {
+   readonly terminal: Terminal;
++  get benchmarkSessionBytes(): readonly [number, number] {
++    return [this.#sessionWritten, this.#sessionParsed];
++  }
+   /** Set only on the quiet pane while the terminal benchmark measures a probe. */
+   benchmarkOutput:
+     | {
+--- a/apps/desktop/src/bench/mixed.ts
++++ b/apps/desktop/src/bench/mixed.ts
+@@ -77,6 +77,8 @@
+       throw new Error("A mixed-load terminal was lost or replaced");
+   };
+   verifyPanes();
++  const targets = panes.slice(0, 3);
++  const starting = targets.map((pane) => pane.benchmarkSessionBytes);
+   const baselineStart = now();
+   await sleep(6500);
+   const baseline = [baselineStart, now()];
+@@ -208,7 +210,18 @@
+     } while (now() < finishBy);
+     if (row?.status.kind !== "completed")
+       throw new Error(`Download failed: ${JSON.stringify(row?.status)}`);
+-    return { panes: original, baseline, agent, transfer, scenario, overlap };
++    const receivers = targets.map((pane, index) => {
++      const [received, parsed] = pane.benchmarkSessionBytes;
++      const buffer = pane.terminal.buffer.normal;
++      let ys = 0, markers = 0;
++      for (let i = 0; i < buffer.length; i++) {
++        const text = buffer.getLine(i)?.translateToString(true);
++        if (text === "y") ys++;
++        if (text?.startsWith("flood-done mixed ")) markers++;
++      }
++      return {received:received-starting[index]![0], parsed:parsed-starting[index]![1], depth:pane.terminal.options.scrollback, rows:buffer.length, ys, markers};
++    });
++    return { panes: original, baseline, agent, transfer, scenario, overlap, receivers };
+   } finally {
+     try {
+       if (transfer !== undefined) await files.cancel(transfer);
+--- a/ci/bench_mixed.py
++++ b/ci/bench_mixed.py
+@@ -209,7 +209,10 @@
+     def digest(path):
+         with path.open("rb") as stream:
+             return hashlib.sha256(stream.read()).hexdigest()
+-    report["downloadVerified"] = destination.is_file() and digest(payload) == digest(destination)
++    src_digest = digest(payload)
++    dst_digest = digest(destination) if destination.is_file() else None
++    report["transferDigest"] = {"source": src_digest, "received": dst_digest, "bytes": destination.stat().st_size if destination.is_file() else 0}
++    report["downloadVerified"] = src_digest == dst_digest
+
+
+ def main():
