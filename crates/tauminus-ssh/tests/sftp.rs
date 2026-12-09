@@ -8,6 +8,8 @@
 
 #[path = "sftp/demo_m8.rs"]
 mod demo_m8;
+#[path = "sftp/report_output.rs"]
+mod report_output;
 mod support;
 
 use std::path::Path;
@@ -1504,6 +1506,11 @@ fn assert_private_upload(path: &Path, contents: &[u8]) {
 const REPORT_NAME: &str = "release-report.bin";
 const REPORT_BODY: &str = "fixture-228-sftp-report-contents";
 const REPORT_PASSPHRASE: &str = "fixture-228-sftp-key-passphrase";
+const REPORT_MARKERS: [&str; 3] = [
+    REPORT_BODY,
+    REPORT_PASSPHRASE,
+    "-----BEGIN OPENSSH PRIVATE KEY-----",
+];
 
 fn report_queue(setup: &Setup) -> (tauminus_app::Files, tauminus_app::Login) {
     use tauminus_app::ports::{Credentials, Secret};
@@ -1539,11 +1546,7 @@ async fn report_row(
             row.cause.as_deref().unwrap_or_default(),
             row.leftover.as_deref().unwrap_or_default(),
         ] {
-            for marker in [
-                REPORT_BODY,
-                REPORT_PASSPHRASE,
-                "-----BEGIN OPENSSH PRIVATE KEY-----",
-            ] {
+            for marker in REPORT_MARKERS {
                 assert!(!text.contains(marker), "fixture marker in transfer {id}");
             }
         }
@@ -1625,11 +1628,18 @@ async fn upload_report(
     (row.destination, expected)
 }
 
+#[test]
+fn sftp_round_trip_reports_public_progress_across_reconnect() {
+    sshd_binary().expect("the SFTP reconnect output test requires sshd");
+    report_output::run();
+}
+
 #[tokio::test]
-async fn sftp_round_trip_reports_public_progress_across_reconnect() {
+#[ignore = "the reconnect output test runs this receiver in a captured child process"]
+async fn sftp_report_receiver() {
     use tauminus_app::TransferStatus;
 
-    let Some(setup) = setup().await else { return };
+    let setup = setup().await.expect("the reconnect receiver requires sshd");
     let size = 128 * MIB;
     let (files, login) = report_queue(&setup);
     let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
@@ -1701,6 +1711,7 @@ async fn sftp_round_trip_reports_public_progress_across_reconnect() {
     assert_eq!(prompts.asked().len(), 0, "unexpected authentication prompt");
     assert_eq!(sha256(&destination).await, expected);
     assert!(!part.exists());
+    eprintln!("{}", report_output::COMPLETE);
 }
 
 #[tokio::test]
