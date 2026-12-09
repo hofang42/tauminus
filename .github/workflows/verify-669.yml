@@ -1,0 +1,38 @@
+name: Check receiving views on Linux
+on:
+  push:
+    branches: [verify/669-receiving-views-linux]
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: tutruong-xbrain/tauminus
+          ref: ef8b406d8e14d14af98f4395f313fb4e387ffcbe
+          persist-credentials: false
+      - name: Verify the source
+        run: test "$(git rev-parse HEAD)" = ef8b406d8e14d14af98f4395f313fb4e387ffcbe && git diff --exit-code
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir apps/desktop exec playwright install --with-deps chromium
+      - run: pnpm format:check
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm --filter @tauminus/desktop test:exports
+      - name: Run editor bundle and receiving view checks
+        working-directory: apps/desktop
+        run: pnpm exec vitest run --maxWorkers=1 src/features/editor/bundle.test.ts src/features/agents/AgentsRegion.open.test.tsx src/features/terminal/visible-text.test.ts src/features/workspace/AgentSessionInfo.test.tsx src/features/files/TransferQueue.test.tsx src/features/hosts/HostsPanel.sessions.test.tsx
+      - name: Verify both browser journeys
+        working-directory: apps/desktop
+        run: pnpm e2e e2e/demo-m5.spec.ts e2e/transfer-queue.spec.ts --workers=1 --retries=0
+      - run: pnpm --dir apps/desktop exec vitest run --maxWorkers=2
+      - run: pnpm --dir apps/desktop test src/bench
+        env:
+          VITE_TAUMINUS_BENCH: "1"
