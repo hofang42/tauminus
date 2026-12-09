@@ -11,8 +11,8 @@ use specta::Type;
 use tauminus_app::avatars::Avatars;
 use tauminus_app::ports::{BoxFuture, FolderProblem};
 use tauminus_app::{
-    BookLogins, Browse, BrowsedFolder, ForgeLookup, GitInfo, LiveKey, Login, LoginSource,
-    PathRefusal, ProjectEntry, ProjectMark, Projects, ProjectsError,
+    BookLogins, Browse, BrowsedFolder, ForgeLookup, GitInfo, Login, LoginSource, PathRefusal,
+    ProjectEntry, ProjectMark, Projects, ProjectsError, SavedLiveKey,
 };
 use tauminus_domain::forge::{Forge, GithubOwner};
 use tauminus_domain::{
@@ -50,7 +50,7 @@ impl LoginSource for GatedLogins {
 
     /// The book's key, which reads no vault, checked as a login is: a live
     /// connection to a host changed since is not used until it is reviewed.
-    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
         Box::pin(async move {
             let key = self.logins.live_key(host).await?;
             let revisions = self.gate.sign_in_changes(host, key.identity.as_ref());
@@ -710,10 +710,22 @@ pub(crate) async fn project_create_worktree(
     name: String,
     linear_project: Option<String>,
     reviewed_origin: Option<String>,
+    expected_host: Option<String>,
 ) -> Result<TaskWorktreeView, CommandError> {
     let projects = state.projects()?;
     let id = project_id(&id)?;
-    let tree = if let Some(origin) = reviewed_origin {
+    let tree = if let Some(host) = expected_host {
+        let host = HostRef::Saved(HostId::parse(&host).map_err(invalid)?);
+        let origin = reviewed_origin
+            .as_deref()
+            .filter(|_| linear_project.is_none())
+            .ok_or_else(|| {
+                invalid("Review the remote project again before creating a checkout.")
+            })?;
+        projects
+            .create_remote_task_worktree(&id, &expected_path, &host, &name, origin)
+            .await
+    } else if let Some(origin) = reviewed_origin {
         projects
             .create_reviewed_without_setup(
                 &id,
@@ -737,7 +749,17 @@ pub(crate) async fn project_worktree_setup(
     state: State<'_, ProjectsState>,
     id: String,
     expected_path: String,
+    expected_host: Option<String>,
 ) -> Result<(String, Option<Vec<Vec<String>>>), CommandError> {
+    if let Some(host) = expected_host {
+        let host = HostRef::Saved(HostId::parse(&host).map_err(invalid)?);
+        let origin = state
+            .projects()?
+            .remote_worktree_source(&project_id(&id)?, &expected_path, &host)
+            .await
+            .map_err(invalid)?;
+        return Ok((origin, Some(Vec::new())));
+    }
     state
         .projects()?
         .worktree_setup(&project_id(&id)?, &expected_path)

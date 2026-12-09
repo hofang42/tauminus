@@ -359,13 +359,36 @@ impl Projects {
             return Err(TaskWorktreeError::Name);
         }
         let root = self.local_task_root(id, Some(expected_path)).await?;
-        let path = location(&root, name).ok_or(TaskWorktreeError::Repository)?;
-        let branch = format!("task/{name}");
         let bound = self
             .exec
             .bind(&HostRef::Local, false)
             .await
             .map_err(TaskWorktreeError::Execution)?;
+        self.add_task_checkout(
+            id,
+            &HostRef::Local,
+            &root,
+            name,
+            linear_project,
+            origin,
+            bound.as_ref(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn add_task_checkout(
+        &self,
+        id: &ProjectId,
+        host: &HostRef,
+        root: &HostPath,
+        name: &str,
+        linear_project: Option<&str>,
+        origin: &[PathPin],
+        bound: &dyn BoundHostExec,
+    ) -> Result<TaskWorktree, TaskWorktreeError> {
+        let path = location(root, name).ok_or(TaskWorktreeError::Repository)?;
+        let branch = format!("task/{name}");
         if !bound
             .path_absent(path.as_str())
             .await
@@ -374,7 +397,7 @@ impl Projects {
             return Err(TaskWorktreeError::Occupied);
         }
         let mut request = crate::project_git::request(
-            &root,
+            root,
             &[
                 "worktree",
                 "add",
@@ -394,11 +417,11 @@ impl Projects {
             .hold_project(id)
             .await
             .map_err(ProjectsError::from)?;
-        if !saved.is_some_and(|project| project.host == HostRef::Local && project.path == root) {
+        if !saved.is_some_and(|project| project.host == *host && project.path == *root) {
             return Err(TaskWorktreeError::ProjectChanged);
         }
         if let Some(selected) = linear_project
-            && self.linear_project(&root).await? != selected
+            && self.linear_project(root).await? != selected
         {
             return Err(TaskWorktreeError::ProjectChanged);
         }
@@ -438,7 +461,7 @@ impl Projects {
         if output.code != Some(0) {
             let reference = format!("refs/heads/{branch}");
             let check = crate::project_git::request(
-                &root,
+                root,
                 &["show-ref", "--verify", "--quiet", &reference],
                 1024,
                 Duration::from_secs(10),
@@ -453,7 +476,12 @@ impl Projects {
                 TaskWorktreeError::Create
             });
         }
-        let identity = checkout_identity(bound.as_ref(), &path).await;
+        // Checkout inspection and recovery currently require the local filesystem adapter.
+        let identity = if *host == HostRef::Local {
+            checkout_identity(bound, &path).await
+        } else {
+            None
+        };
         Ok(TaskWorktree {
             branch,
             path,
@@ -461,11 +489,93 @@ impl Projects {
         })
     }
 
+    /// Pin the selected saved project to its live SSH connection and repository directories.
+    async fn remote_task_source(
+        &self,
+        id: &ProjectId,
+        expected_path: &str,
+        host: &HostRef,
+    ) -> Result<(Arc<dyn BoundHostExec>, HostPath, String, Vec<PathPin>), TaskWorktreeError> {
+        let project = self.find(id)?;
+        let HostRef::Saved(host_id) = host else {
+            return Err(TaskWorktreeError::ProjectChanged);
+        };
+        if id.is_home() || project.host != *host || project.path.as_str() != expected_path {
+            return Err(TaskWorktreeError::ProjectChanged);
+        }
+        let bound = self
+            .exec
+            .bind(host, true)
+            .await
+            .map_err(TaskWorktreeError::Execution)?;
+        let generation = bound
+            .ssh_connection_generation()
+            .ok_or(TaskWorktreeError::ProjectChanged)?;
+        let (source, pins) = setup::source_pins(bound.as_ref(), &project.path).await?;
+        let identity = format!("{host_id}:{generation}:{source}");
+        Ok((bound, project.path, identity, pins))
+    }
+
+    /// Review the saved host and the checkout on its current authenticated connection.
+    pub async fn remote_worktree_source(
+        &self,
+        id: &ProjectId,
+        expected_path: &str,
+        host: &HostRef,
+    ) -> Result<String, TaskWorktreeError> {
+        let (_, root, identity, _) = self.remote_task_source(id, expected_path, host).await?;
+        let (_guard, saved) = self
+            .store
+            .hold_project(id)
+            .await
+            .map_err(ProjectsError::from)?;
+        if !saved.is_some_and(|p| p.host == *host && p.path == root) {
+            return Err(TaskWorktreeError::ProjectChanged);
+        }
+        Ok(identity)
+    }
+
+    /// Create on the reviewed SSH connection. Setup executables are local-only.
+    pub async fn create_remote_task_worktree(
+        &self,
+        id: &ProjectId,
+        expected_path: &str,
+        host: &HostRef,
+        name: &str,
+        reviewed: &str,
+    ) -> Result<TaskWorktree, TaskWorktreeError> {
+        if !task_name(name) {
+            return Err(TaskWorktreeError::Name);
+        }
+        let (bound, root, identity, pins) =
+            self.remote_task_source(id, expected_path, host).await?;
+        if identity != reviewed {
+            return Err(TaskWorktreeError::ProjectChanged);
+        }
+        self.add_task_checkout(id, host, &root, name, None, &pins, bound.as_ref())
+            .await
+    }
+
     /// Git's registered worktrees are the source of truth, including after restart.
     pub async fn task_worktrees(
         &self,
         id: &ProjectId,
     ) -> Result<Vec<TaskWorktree>, TaskWorktreeError> {
+        let project = self.find(id)?;
+        if matches!(project.host, HostRef::Saved(_)) {
+            let (bound, root, _, pins) = self
+                .remote_task_source(id, project.path.as_str(), &project.host)
+                .await?;
+            let output = pinned_read(
+                bound.as_ref(),
+                &root,
+                &["worktree", "list", "--porcelain", "-z"],
+                1024 * 1024,
+                &pins,
+            )
+            .await?;
+            return Ok(registered_tasks(&root, &output.stdout));
+        }
         let root = self.local_task_root(id, None).await?;
         let mut entries = self.task_worktrees_at(&root).await?;
         if !entries.is_empty() {
@@ -634,11 +744,12 @@ impl Projects {
         {
             return Err(TaskWorktreeError::Dirty);
         }
+        pins.push(selected_head_pin(bound.as_ref(), &repository.git_dir, &head).await?);
         let recovery =
             WorktreeRecovery::prepare(filesystem, &checkout, bound.as_ref(), recovery_nonce)
                 .await?;
         recovery
-            .relocate(bound.as_ref(), &root, &checkout, pins)
+            .relocate(bound.as_ref(), &root, &checkout, &repository.git_dir, pins)
             .await?;
         recovery
             .detach(
@@ -699,6 +810,7 @@ impl WorktreeRecovery {
         bound: &dyn BoundHostExec,
         root: &HostPath,
         checkout: &HostPath,
+        git_dir: &HostPath,
         mut pins: Vec<PathPin>,
     ) -> Result<(), TaskWorktreeError> {
         let mut relocate = crate::project_git::request(
@@ -721,9 +833,12 @@ impl WorktreeRecovery {
         ]);
         relocate.dispatch_pins = pins;
         let moved = bound
-            .run(relocate)
+            .run_worktree_move(relocate, git_dir.as_str().to_owned())
             .await
-            .map_err(|_| self.interrupted(checkout))?;
+            .map_err(|error| match error {
+                ExecError::ScopeChanged(_) => TaskWorktreeError::Selection,
+                _ => self.interrupted(checkout),
+            })?;
         if moved.code != Some(0) {
             return Err(self.interrupted(checkout));
         }
@@ -751,18 +866,7 @@ impl WorktreeRecovery {
         if worktree_repository(bound, &self.saved, &pins, Some(head)).await? != *repository {
             return Err(TaskWorktreeError::Selection);
         }
-        let head_path = git_path(&repository.git_dir, "HEAD")?;
-        let head_file = inspect_git_file(bound, &head_path).await?;
-        let symbolic = format!("ref: {head}");
-        if head_file
-            .bytes
-            .strip_suffix(b"\n")
-            .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-            != Some(symbolic.as_bytes())
-        {
-            return Err(TaskWorktreeError::Selection);
-        }
-        pins.push(file_pin(&head_path, &head_file));
+        pins.push(selected_head_pin(bound, &repository.git_dir, head).await?);
         let tip = pinned_read(
             bound,
             &self.saved,
@@ -837,6 +941,25 @@ fn selection_identity(directory: DirIdentity, link: &PinnedFile) -> String {
         link.id.inode,
         sha256_hex(&link.bytes)
     )
+}
+
+async fn selected_head_pin(
+    bound: &dyn BoundHostExec,
+    git_dir: &HostPath,
+    head: &str,
+) -> Result<PathPin, TaskWorktreeError> {
+    let head_path = git_path(git_dir, "HEAD")?;
+    let head_file = inspect_git_file(bound, &head_path).await?;
+    let symbolic = format!("ref: {head}");
+    if head_file
+        .bytes
+        .strip_suffix(b"\n")
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        != Some(symbolic.as_bytes())
+    {
+        return Err(TaskWorktreeError::Selection);
+    }
+    Ok(file_pin(&head_path, &head_file))
 }
 
 async fn checkout_pins(

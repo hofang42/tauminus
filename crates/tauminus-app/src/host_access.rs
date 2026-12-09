@@ -53,7 +53,7 @@ use tauminus_domain::{
     to_sftp_path,
 };
 
-use crate::connections::{Connections, LiveKey, Login};
+use crate::connections::{Connections, LiveKey, Login, SavedLiveKey};
 use crate::host_links::{HerdrScan, JournalCursor};
 use crate::hosts::HostBook;
 use crate::ports::{
@@ -85,6 +85,7 @@ struct OpenSlots {
 
 #[derive(Clone)]
 struct ExecChannels {
+    generation: u64,
     opens: OpenSlots,
     active: Arc<Semaphore>,
     passive: Arc<Semaphore>,
@@ -92,7 +93,10 @@ struct ExecChannels {
 
 impl ExecChannels {
     fn new(mode: watch::Receiver<u64>) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
         Self {
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
             opens: OpenSlots {
                 permits: Arc::new(Semaphore::new(OPENS_PER_HOST)),
                 mode,
@@ -169,7 +173,7 @@ pub trait LoginSource: Send + Sync + 'static {
 
     /// Finds the host's live connection without reading login credentials
     /// or resetting vault idle time.
-    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>>;
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>>;
 }
 
 /// The logins of the host book, with the vault's identities.
@@ -192,23 +196,17 @@ impl std::fmt::Debug for BookLogins {
 impl LoginSource for BookLogins {
     fn login<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<Login, String>> {
         Box::pin(async move {
-            let user = self
-                .local_user
-                .as_ref()
-                .ok_or_else(|| "the local user name is unknown".to_owned())?;
+            let user = self.local_user.as_ref();
             Login::resolve_gated(&self.book, &self.vault, host, user, self.gate.as_deref())
                 .await
                 .map_err(|e| e.to_string())
         })
     }
 
-    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
         Box::pin(async move {
-            let user = self
-                .local_user
-                .as_ref()
-                .ok_or_else(|| "the local user name is unknown".to_owned())?;
-            LiveKey::resolve(&self.book, host, user)
+            let user = self.local_user.as_ref();
+            LiveKey::saved(&self.book, host, user)
                 .await
                 .map_err(|e| e.to_string())
         })
@@ -888,9 +886,11 @@ impl SshHosts {
             let admitted = *self.connections.gate(id).mode.borrow();
             let key = self.logins.live_key(id).await?;
             self.connections
-                .authorized_live_by(&key, admitted)
+                .authorized_saved_target_by(&key, admitted)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "not connected".to_owned())?
+                .1
+                .connection
         } else {
             let login = self.logins.login(id).await?;
             self.connections
@@ -2065,6 +2065,10 @@ struct SshBoundExec {
 }
 
 impl BoundHostExec for SshBoundExec {
+    fn ssh_connection_generation(&self) -> Option<u64> {
+        Some(self.channels.generation)
+    }
+
     fn default_git_ignore(&self) -> BoxFuture<'_, Result<Option<String>, ExecError>> {
         Box::pin(async {
             let script = concat!(
