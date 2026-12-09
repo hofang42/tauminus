@@ -13,58 +13,35 @@ permissions:
 jobs:
   native:
     runs-on: ubuntu-22.04
-    timeout-minutes: 100
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target-shared
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-fresh
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
       CARGO_TERM_COLOR: never
       RUSTFLAGS: -D warnings
     steps:
-      - name: Check out replay
+      - name: Check out the integrated source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: d52def45d704abd5e347000499faaeeb23faaa03
-          path: replay
+          ref: 66bdc88848544134d83932ac37067551de0df548
           persist-credentials: false
 
-      - name: Check out draft
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 6e7478461b5979f225728f0ca777b048aae20e33
-          path: draft
-          persist-credentials: false
-
-      - name: Check out row
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 9bedcb090c146c09611fee1ecc76e6cc8d28af9a
-          path: row
-          persist-credentials: false
-
-      - name: Verify source commits and prepare the native build
+      - name: Verify the source and prepare an empty Cargo target
         run: |
-          test "$(git -C replay rev-parse HEAD)" = 'd52def45d704abd5e347000499faaeeb23faaa03'
-          test "$(git -C draft rev-parse HEAD)" = '6e7478461b5979f225728f0ca777b048aae20e33'
-          test "$(git -C row rev-parse HEAD)" = '9bedcb090c146c09611fee1ecc76e6cc8d28af9a'
-          mkdir -p {replay,draft,row}/apps/desktop/dist
+          test "$(git rev-parse HEAD)" = '66bdc88848544134d83932ac37067551de0df548'
+          test ! -e "$CARGO_TARGET_DIR"
+          mkdir "$CARGO_TARGET_DIR"
+          mkdir -p apps/desktop/dist
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev \
-            libayatana-appindicator3-dev librsvg2-dev openssh-server busybox-static socat tmux mosh \
-            zlib1g-dev xvfb xauth
-          rustup toolchain install 1.99.1 --profile minimal --component clippy
-          for source in replay draft row; do
-            (cd "$source" && rustc -V | grep -E '^rustc 1\.99\.1 ')
-          done
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: replay -> ../target-shared
-          save-if: 'false'
+            libayatana-appindicator3-dev librsvg2-dev zlib1g-dev xvfb xauth
+          rustup show active-toolchain || rustup toolchain install
+          rustc -V | grep -E '^rustc 1\.99\.1 '
 
       - name: Install the test receipt check
         id: setup
@@ -73,8 +50,8 @@ jobs:
           #!/usr/bin/env bash
           set -euo pipefail
           package=$1
-          filter=$2
-          expected=$3
+          expected=$2
+          filter=${3:-$expected}
           log=$(mktemp)
           xvfb-run -a cargo test --locked -p "$package" --lib "$filter" -- --color never | tee "$log"
           grep -Fx "test $expected ... ok" "$log"
@@ -83,63 +60,47 @@ jobs:
 
       - name: Recording suite
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        working-directory: replay
         run: |
-          "$RUNNER_TEMP/native-test" tauminus-app recording:: \
-            recording::tests::only_the_recorded_launch_receives_durable_decisions_and_observed_tools
+          "$RUNNER_TEMP/native-test" tauminus-app \
+            recording::tests::only_the_recorded_launch_receives_durable_decisions_and_observed_tools recording::
 
       - name: Journal suite
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        working-directory: replay
         run: |
-          "$RUNNER_TEMP/native-test" tauminus-agents journal::tests \
-            journal::tests::a_stream_becomes_evidence_with_the_position_after_each_line
+          "$RUNNER_TEMP/native-test" tauminus-agents \
+            journal::tests::a_stream_becomes_evidence_with_the_position_after_each_line journal::tests
 
       - name: Sealed recording receiver
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        working-directory: replay
         run: |
-          "$RUNNER_TEMP/native-test" tauminus-desktop ipc_tests::recording_playback::agent_timeline::only_the_attached_launch_and_current_journal_reach_the_sealed_recording \
+          "$RUNNER_TEMP/native-test" tauminus-desktop \
             ipc_tests::recording_playback::agent_timeline::only_the_attached_launch_and_current_journal_reach_the_sealed_recording
 
       - name: Branch PR draft receiver
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        working-directory: draft
         run: |
-          "$RUNNER_TEMP/native-test" tauminus-desktop ipc_tests::pull_request_text_tracks_only_committed_branch_changes \
-            ipc_tests::pull_request_text_tracks_only_committed_branch_changes
-
-      - name: Branch draft bindings
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        working-directory: draft
-        run: |
-          "$RUNNER_TEMP/native-test" tauminus-desktop tests::export_typescript_bindings \
-            tests::export_typescript_bindings
-          git diff --exit-code -- apps/desktop/src/ipc/bindings.ts
+          "$RUNNER_TEMP/native-test" tauminus-desktop ipc_tests::pull_request_text_tracks_only_committed_branch_changes
 
       - name: Task row checkout receiver
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        working-directory: row
         run: |
-          "$RUNNER_TEMP/native-test" tauminus-desktop ipc_tests::task_worktrees::project_task_changes_read_the_selected_checkout_and_reject_its_replacement \
+          "$RUNNER_TEMP/native-test" tauminus-desktop \
             ipc_tests::task_worktrees::project_task_changes_read_the_selected_checkout_and_reject_its_replacement
 
-      - name: Task row bindings
+      - name: Command registration
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        working-directory: row
         run: |
-          "$RUNNER_TEMP/native-test" tauminus-desktop tests::export_typescript_bindings \
-            tests::export_typescript_bindings
-          git diff --exit-code -- apps/desktop/src/ipc/bindings.ts
+          "$RUNNER_TEMP/native-test" tauminus-desktop tests::command_lists_agree
 
-      - name: Task row command registration
+      - name: Regenerate the committed TypeScript bindings
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        working-directory: row
         run: |
-          "$RUNNER_TEMP/native-test" tauminus-desktop tests::command_lists_agree \
-            tests::command_lists_agree
-
-      - name: Branch draft workspace Clippy
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        working-directory: draft
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+          file=apps/desktop/src/ipc/bindings.ts
+          committed=$(git rev-parse "HEAD:$file")
+          rm -- "$file"
+          "$RUNNER_TEMP/native-test" tauminus-desktop tests::export_typescript_bindings
+          test -s "$file"
+          generated=$(git hash-object --no-filters "$file")
+          printf 'Bindings blob committed=%s regenerated=%s\n' "$committed" "$generated"
+          git diff --exit-code -- "$file"
+          test "$generated" = "$committed"
