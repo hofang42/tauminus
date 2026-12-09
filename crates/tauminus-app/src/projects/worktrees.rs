@@ -27,6 +27,12 @@ pub struct TaskWorktree {
     pub identity: Option<String>,
 }
 
+/// Native authority captured for one worker request. Called again by the local executor after
+/// taking its dispatch slot, before it starts Git or an approved setup command.
+pub trait TaskRunAuthority: Send + Sync + 'static {
+    fn check(&self) -> Result<(), ExecError>;
+}
+
 /// A read-only Git view scoped to one verified, registered local checkout.
 pub struct TaskCheckout {
     _project_guard: crate::ports::StoreLock,
@@ -34,6 +40,7 @@ pub struct TaskCheckout {
     identity: String,
     git: GitChanges,
     project: ProjectId,
+    parent_root: HostPath,
     scope: ProjectScope,
     pins: Vec<PathPin>,
 }
@@ -47,6 +54,10 @@ impl std::fmt::Debug for TaskCheckout {
 }
 
 impl TaskCheckout {
+    pub(crate) fn project_id(&self) -> &ProjectId { &self.project }
+    pub(crate) fn parent_host(&self) -> &HostRef { &self.scope.host }
+    pub(crate) fn parent_folder(&self) -> &str { self.parent_root.as_str() }
+
     pub async fn status(&self) -> Result<GitStatus, GitError> {
         let status = self
             .git
@@ -72,6 +83,14 @@ impl TaskCheckout {
             .await?;
         self.confirm_identity().await?;
         Ok(text)
+    }
+
+    /// The registered checkout's physical directory, verified alongside its Git registration.
+    pub fn directory_identity(&self) -> Option<DirIdentity> {
+        self.pins.iter().find_map(|pin| match pin {
+            PathPin::Dir { path, id } if path == self.scope.root.as_str() => Some(*id),
+            _ => None,
+        })
     }
 
     /// Verify the selected checkout still exists after an asynchronous task inspection.
@@ -323,7 +342,7 @@ impl Projects {
         name: &str,
         linear_project: Option<&str>,
     ) -> Result<TaskWorktree, TaskWorktreeError> {
-        self.create_task_worktree_checked(id, expected_path, name, linear_project, &[])
+        self.create_task_worktree_checked(id, expected_path, name, linear_project, &[], None)
             .await
     }
 
@@ -334,6 +353,7 @@ impl Projects {
         name: &str,
         linear_project: Option<&str>,
         origin: &[PathPin],
+        authority: Option<Arc<dyn TaskRunAuthority>>,
     ) -> Result<TaskWorktree, TaskWorktreeError> {
         if !task_name(name) {
             return Err(TaskWorktreeError::Name);
@@ -386,10 +406,24 @@ impl Projects {
         request.dispatch_pins.push(PathPin::Absent {
             path: path.as_str().to_owned(),
         });
-        let output = bound
-            .run(request)
-            .await
-            .map_err(|source| TaskWorktreeError::Interrupted {
+        let result = if let Some(authority) = authority {
+            let directory = origin.iter().find_map(|pin| match pin {
+                PathPin::Dir { path, id } if path == root.as_str() => Some(*id),
+                _ => None,
+            }).ok_or(TaskWorktreeError::ProjectChanged)?;
+            // The native adapter pins cwd through spawn. A subsequent pathname-based -C
+            // would reopen the folder and lose that protection.
+            let index = request.argv.iter().position(|word| word == "-C").ok_or(TaskWorktreeError::ProjectChanged)?;
+            request.argv.drain(index..index + 2);
+            let dispatch: crate::ports::LocalSetupDispatch = Box::new(move || Box::pin(async move {
+                authority.check()?;
+                Ok(Box::new(()) as crate::ports::StoreLock)
+            }));
+            bound.run_local_setup(request, root.to_string(), directory, dispatch).await
+        } else {
+            bound.run(request).await
+        };
+        let output = result.map_err(|source| TaskWorktreeError::Interrupted {
                 branch: branch.clone(),
                 path: path.as_str().to_owned(),
                 source,
@@ -550,6 +584,7 @@ impl Projects {
             identity: identity.to_owned(),
             git: GitChanges::new(Arc::clone(&self.exec)),
             project: id.clone(),
+            parent_root: root,
             scope: ProjectScope {
                 host: HostRef::Local,
                 root: checkout,

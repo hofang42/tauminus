@@ -171,6 +171,10 @@ pub(crate) fn agent_capabilities(family: Option<HostFamilyView>) -> Vec<AgentCap
 /// access on a host (spec 27-R2, ADR 0038). A webview cannot answer this.
 pub(crate) trait FullAccessConsent: Send + Sync + 'static {
     fn approve(&self, host_label: String) -> BoxFuture<'_, bool>;
+    #[cfg(target_os = "linux")]
+    fn approve_setup(&self, _folder: String, _commands: Vec<Vec<String>>) -> BoxFuture<'_, bool> {
+        Box::pin(async { false })
+    }
 }
 
 /// Fail-closed consent used when no dialog implementation is attached.
@@ -186,6 +190,20 @@ impl FullAccessConsent for DenyFullAccessConsent {
 pub(crate) struct DialogFullAccessConsent<R: tauri::Runtime>(pub(crate) tauri::AppHandle<R>);
 
 impl<R: tauri::Runtime> FullAccessConsent for DialogFullAccessConsent<R> {
+    #[cfg(target_os = "linux")]
+    fn approve_setup(&self, folder: String, commands: Vec<Vec<String>>) -> BoxFuture<'_, bool> {
+        let app = self.0.clone();
+        Box::pin(async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+                let commands = commands.iter().map(|argv| serde_json::to_string(argv).unwrap_or_default()).collect::<Vec<_>>().join("\n");
+                app.dialog().message(format!("Allow this run to execute the following setup commands in new worker checkouts of {folder:?}?\n\n{commands}"))
+                    .title("Allow project setup for this run")
+                    .buttons(MessageDialogButtons::OkCancelCustom("Allow setup".into(), "Cancel".into())).blocking_show()
+            }).await.unwrap_or(false)
+        })
+    }
+
     fn approve(&self, host_label: String) -> BoxFuture<'_, bool> {
         let app = self.0.clone();
         Box::pin(async move {

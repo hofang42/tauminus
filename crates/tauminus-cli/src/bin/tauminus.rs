@@ -7,7 +7,7 @@
 fn main() -> std::process::ExitCode {
     #[cfg(target_os = "linux")]
     let result =
-        tauminus_cli::worker_command(&std::env::args().skip(1).take(4).collect::<Vec<_>>());
+        tauminus_cli::worker_command(&std::env::args().skip(1).take(5).collect::<Vec<_>>());
     #[cfg(not(target_os = "linux"))]
     let result = Err::<String, _>("This platform has no authenticated foreground worker channel.");
     match result {

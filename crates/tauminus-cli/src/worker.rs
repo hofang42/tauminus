@@ -9,29 +9,20 @@ pub fn worker_command(args: &[String]) -> std::io::Result<String> {
     use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
+    let task = |name: &str| !name.is_empty() && name.len() <= 64 && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-'|b'_'));
+    let known = |cli: &str| matches!(cli,"claude-code"|"codex"|"opencode"|"gemini-cli");
     let request = match args {
         [worker, status] if worker == "worker" && status == "status" => "status\n".to_owned(),
-        [worker, start, cli]
-            if worker == "worker"
-                && start == "start"
-                && matches!(
-                    cli.as_str(),
-                    "claude-code" | "codex" | "opencode" | "gemini-cli"
-                ) =>
-        {
-            format!("start {cli}\n")
-        }
-        _ => {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "usage: tauminus worker status | tauminus worker start <agent>",
-            ));
-        }
+        [worktree, create, name] if worktree == "task" && create == "create" && task(name) => format!("create {name}\n"),
+        [worker,start,cli] if worker == "worker" && start == "start" && known(cli) => format!("start {cli}\n"),
+        [worker,start,cli,name] if worker == "worker" && start == "start" && known(cli) && task(name) => format!("start {cli} {name}\n"),
+        _ => return Err(Error::new(ErrorKind::InvalidInput,"usage: tauminus task create <name> | tauminus worker status | tauminus worker start <agent> [new-task-name]")),
     };
     let address = std::env::var_os("TAUMINUS_PARENT_SOCKET")
         .ok_or_else(|| Error::other("This run has no orchestration channel."))?;
     let mut socket = UnixStream::connect(address)?;
-    socket.set_read_timeout(Some(Duration::from_secs(30)))?;
+    socket.set_read_timeout(Some(Duration::from_secs(660)))?;
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
     socket.write_all(request.as_bytes())?;
     socket.shutdown(Shutdown::Write)?;

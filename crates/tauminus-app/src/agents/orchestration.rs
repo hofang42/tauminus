@@ -174,10 +174,22 @@ impl RunProject {
         if project.is_home() {
             return Err(GrantError::Project);
         }
-        let (writers, saved) = projects
-            .hold_run_project(project)
-            .await
-            .map_err(|_| GrantError::Project)?;
+        let (writers, saved) = projects.hold_run_project(project).await.map_err(|_| GrantError::Project)?;
+        Self::from_saved(project, host, folder, writers, saved)
+    }
+
+    /// The checkout resolver holds the project-file writer exclusion through PTY launch.
+    pub fn hold_checkout(
+        checkout: crate::TaskCheckout, project: &ProjectId, host: &HostRef, folder: &str,
+    ) -> Result<Self, GrantError> {
+        if checkout.project_id() != project || checkout.parent_host() != host || checkout.parent_folder() != folder {
+            return Err(GrantError::Project);
+        }
+        Ok(Self { project: project.clone(), host: host.clone(), folder: folder.to_owned(), _writers: Box::new(checkout) })
+    }
+
+    fn from_saved(project: &ProjectId, host: &HostRef, folder: &str, writers: StoreLock,
+        saved: Option<tauminus_domain::Project>) -> Result<Self, GrantError> {
         let saved = saved
             .filter(|p| &p.id == project && &p.host == host && p.path.as_str() == folder)
             .ok_or(GrantError::Project)?;
@@ -389,6 +401,15 @@ pub struct WorkerReservation {
 }
 
 impl WorkerReservation {
+    /// A read-only, non-serializable proof for this queued operation. The child cannot
+    /// use this proof to mint a grant or reserve more workers.
+    pub fn authority(&self) -> ReservationAuthority {
+        ReservationAuthority {
+            book: self.book.clone(), parent: Arc::clone(&self.parent), child: self.child.clone(),
+            reservation: Arc::clone(&self.reservation),
+        }
+    }
+
     /// Pin the current saved scope immediately before the receiver's launch. A caller carrying
     /// a queued request must not reuse a location acquired before that wait.
     pub async fn hold_project(&self, projects: &Projects) -> Result<RunProject, GrantError> {
@@ -442,6 +463,23 @@ impl WorkerReservation {
             book: self.book.clone(),
             child: self.child.clone(),
         }))
+    }
+}
+
+#[derive(Debug)]
+pub struct ReservationAuthority {
+    book: Weak<Mutex<Book>>,
+    parent: Arc<Parent>,
+    child: SessionKey,
+    reservation: Arc<()>,
+}
+
+impl ReservationAuthority {
+    pub fn authorized(&self) -> bool {
+        let Some(book) = self.book.upgrade() else { return false };
+        let book = book.lock().unwrap_or_else(PoisonError::into_inner);
+        active(&book, &self.parent) && book.orchestration.slots.get(&self.child).is_some_and(|slot|
+            !slot.admitted && Arc::ptr_eq(&slot.reservation, &self.reservation))
     }
 }
 

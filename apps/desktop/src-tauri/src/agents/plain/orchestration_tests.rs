@@ -23,7 +23,19 @@ fn parent_cli() {
     let Some(report) = std::env::var_os("TAUMINUS_WORKER_TEST_REPORT") else {
         return;
     };
-    let result = tauminus_cli::worker_command(&["worker".into(), "start".into(), "codex".into()]);
+    let name = report.to_str().unwrap();
+    let args = match name {
+        "task-only" => vec!["task".into(), "create".into(), name.into()],
+        "exit-status" => vec!["worker".into(), "status".into()],
+        _ => vec!["worker".into(), "start".into(), "codex".into(), name.into()],
+    };
+    let result = if let Some(bin) = std::env::var_os("TAUMINUS_TEST_WORKER_BINARY") {
+        let out = std::process::Command::new(bin).args(&args).output().unwrap();
+        if out.status.success() { Ok(String::from_utf8(out.stdout).unwrap()) }
+        else { Err(std::io::Error::other(String::from_utf8(out.stderr).unwrap())) }
+    } else {
+        tauminus_cli::worker_command(&args)
+    };
     fs::write(report, result.unwrap_or_else(|e| format!("refused {e}"))).unwrap();
 }
 
@@ -56,25 +68,41 @@ fn orchestration_foreground_command_starts_one_scoped_worker_and_revokes_the_liv
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("repo");
     fs::create_dir(&root).unwrap();
+    for args in [vec!["init","--quiet"], vec!["-c","user.email=test@localhost","-c","user.name=Test","commit","--allow-empty","--quiet","-m","seed"],
+        vec!["config","--local","tauminus.worktreeSetup",r#"["/usr/bin/touch","setup-observed"]"#]] {
+        assert!(std::process::Command::new("git").args(args).current_dir(&root).status().unwrap().success());
+    }
     let helper = directory.path().join("benign-helper");
     let test_bin = posix_literal(std::env::current_exe().unwrap().to_str().unwrap());
+    let observed_workers = posix_literal(directory.path().join("worker-folders").to_str().unwrap());
     fs::write(&helper, format!(r#"#!/bin/sh
 if [ -z "$TAUMINUS_PARENT_SOCKET" ]; then
-  pwd -P >> workers
+  pwd -P >> {observed_workers}
+  read -r finish
+elif [ -f finish-parent ]; then
+  printf '%s\n' "$TAUMINUS_PARENT_SOCKET" > exit-endpoint
+  TAUMINUS_WORKER_TEST_REPORT=exit-status {test_bin} --exact agents::plain::orchestration_tests::parent_cli
+  while [ ! -f allow-exit ]; do sleep 0.02; done
 else
   printf '%s\n' "$TAUMINUS_PARENT_SOCKET" > endpoint
-  while [ ! -f try-replacement ]; do sleep 0.02; done
-  TAUMINUS_WORKER_TEST_REPORT=replacement {test_bin} --exact agents::plain::orchestration_tests::parent_cli
-  while [ ! -f allow-first ]; do sleep 0.02; done
-  TAUMINUS_WORKER_TEST_REPORT=first {test_bin} --exact agents::plain::orchestration_tests::parent_cli
-  while [ ! -f allow-second ]; do sleep 0.02; done
-  TAUMINUS_WORKER_TEST_REPORT=second {test_bin} --exact agents::plain::orchestration_tests::parent_cli
+  for name in replacement task-only first second third fourth fifth after revoked; do
+    while [ ! -f "allow-$name" ]; do sleep 0.02; done
+    TAUMINUS_WORKER_TEST_REPORT="$name" {test_bin} --exact agents::plain::orchestration_tests::parent_cli
+  done
+  read -r finish
 fi
-read -r finish
 "#)).unwrap();
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    struct SetupConsent;
+    impl crate::agents::FullAccessConsent for SetupConsent {
+        fn approve(&self, _: String) -> BoxFuture<'_, bool> { Box::pin(async {false}) }
+        fn approve_setup(&self, _: String, commands: Vec<Vec<String>>) -> BoxFuture<'_, bool> {
+            Box::pin(async move { commands == vec![vec!["/usr/bin/touch".to_string(), "setup-observed".to_string()]] })
+        }
+    }
     let builder = tauri::test::mock_builder()
         .channel_interceptor(|_, _, _, _| true)
+        .manage(Arc::new(SetupConsent) as Arc<dyn crate::agents::FullAccessConsent>)
         .manage(Arc::new(FixtureHelper(helper)) as Arc<dyn HelperLocator>);
     let (app, _scratch) = app_with_builder("foreground-orchestration", |_| {}, builder);
     let project = call(
@@ -138,46 +166,68 @@ read -r finish
     let moved = directory.path().join("original");
     fs::rename(&root, &moved).unwrap();
     fs::create_dir(&root).unwrap();
-    fs::write(moved.join("try-replacement"), []).unwrap();
+    fs::write(moved.join("allow-replacement"), []).unwrap();
     assert!(observed(&moved.join("replacement")).starts_with("refused "));
     assert!(!root.join("workers").exists() && !moved.join("workers").exists());
     fs::remove_dir(&root).unwrap();
     fs::rename(&moved, &root).unwrap();
-    fs::write(root.join("allow-first"), []).unwrap();
-    assert_eq!(observed(&root.join("first")), "ok\n");
-    assert_eq!(
-        observed(&root.join("workers")).trim(),
-        root.to_str().unwrap()
-    );
-    assert_eq!(
-        call(
-            &app,
-            "agent_revoke_orchestration",
-            json!({"session":opened["session"]})
-        )
-        .unwrap(),
-        true
-    );
-    assert_eq!(
-        call(
-            &app,
-            "agent_revoke_orchestration",
-            json!({"session":opened["session"]})
-        )
-        .unwrap(),
-        false
-    );
-    fs::write(root.join("allow-second"), []).unwrap();
-    assert!(observed(&root.join("second")).starts_with("refused "));
-    assert_eq!(
-        fs::read_to_string(root.join("workers"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+    let directory_of = |name: &str| directory.path().join(format!("repo-task-{name}"));
+    let run = |name: &str| {
+        fs::write(root.join(format!("allow-{name}")), []).unwrap();
+        observed(&root.join(name))
+    };
+    assert_eq!(run("task-only"), "ok task/task-only\n");
+    assert!(directory_of("task-only").join("setup-observed").is_file());
+    for name in ["first", "second", "third", "fourth"] {
+        assert_eq!(run(name), format!("ok task/{name}\n"));
+        assert!(directory_of(name).join("setup-observed").is_file());
+    }
+    let fifth = run("fifth");
+    assert!(fifth.starts_with("refused ") && fifth.contains("limit"), "{fifth}");
+    assert!(!directory_of("fifth").exists());
     let sessions = app.state::<Arc<tauminus_app::SessionManager>>();
-    for row in app.state::<super::AgentsState>().sessions.rows() {
+    let agents = app.state::<super::AgentsState>();
+    let workers: Vec<_> = agents.sessions.rows().into_iter().filter(|row| row.orchestration_stream.is_none()).collect();
+    assert_eq!(workers.len(), 4);
+    for worker in &workers {
+        assert_eq!(worker.key.host, HostRef::Local);
+        assert_eq!(worker.project.as_ref().map(|id| id.as_str()), project["id"].as_str());
+        assert_eq!(worker.launch_mode, Some(tauminus_domain::agent_launch::AgentMode::Supervised));
+    }
+    let stream = workers[0].attached.unwrap();
+    sessions.close(stream).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while agents.sessions.rows().iter().any(|row| row.attached == Some(stream)) {
+        assert!(Instant::now() < deadline); std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(run("after"), "ok task/after\n");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let folders = loop {
+        let folders = observed(&directory.path().join("worker-folders"));
+        if folders.lines().count() == 5 { break folders; }
+        assert!(Instant::now() < deadline, "missing worker output: {folders:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let actual = folders.lines().map(PathBuf::from).collect::<std::collections::BTreeSet<_>>();
+    let expected: std::collections::BTreeSet<PathBuf> = ["first","second","third","fourth","after"].map(directory_of).into_iter().collect();
+    assert_eq!(actual, expected);
+    assert_eq!(call(&app, "agent_revoke_orchestration", json!({"session": opened["session"]})).unwrap(), true);
+    assert_eq!(call(&app, "agent_revoke_orchestration", json!({"session": opened["session"]})).unwrap(), false);
+    assert!(run("revoked").starts_with("refused "));
+    assert!(!directory_of("revoked").exists());
+    fs::write(root.join("finish-parent"), []).unwrap();
+    let exited = call(&app, "agent_open_plain", args(root.to_str().unwrap())).unwrap();
+    let exit_address = observed(&root.join("exit-endpoint"));
+    assert!(observed(&root.join("exit-status")).starts_with("ok "));
+    fs::write(root.join("allow-exit"), []).unwrap();
+    let deadline = Instant::now()+Duration::from_secs(10);
+    while Path::new(exit_address.trim()).exists() {
+        assert!(Instant::now()<deadline, "completed parent retained its channel");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(std::os::unix::net::UnixStream::connect(exit_address.trim()).is_err());
+    assert_eq!(call(&app, "agent_revoke_orchestration",json!({"session":exited["session"]})).unwrap(),false);
+    for row in agents.sessions.rows() {
         if let Some(id) = row.attached {
             let _ = sessions.close(id);
         }

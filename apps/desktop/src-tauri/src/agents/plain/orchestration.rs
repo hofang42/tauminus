@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tauminus_agents::{LaunchRequest, Launcher};
-use tauminus_app::agents::orchestration::RunGrant;
+use tauminus_app::agents::orchestration::{ReservationAuthority, RunGrant, RunProject};
 use tauminus_app::agents::{AgentSessions, StartRequest};
 use tauminus_app::ports::{HelperLocator, LocalRunPeer, OutputSink, ScreenModel, SinkClosed};
 use tauminus_app::preflight::Preflight;
@@ -148,10 +148,10 @@ impl Receiver {
             let mut input = Vec::new();
             let read = tokio::time::timeout(
                 Duration::from_secs(2),
-                (&mut socket).take(65).read_to_end(&mut input),
+                (&mut socket).take(161).read_to_end(&mut input),
             )
             .await;
-            if !matches!(read, Ok(Ok(_))) || input.len() > 64 || !peer.owns(&proof) {
+            if !matches!(read, Ok(Ok(_))) || input.len() > 160 || !peer.owns(&proof) {
                 continue;
             }
             let reply = if input == b"status\n" {
@@ -159,25 +159,11 @@ impl Receiver {
                     .scope()
                     .map(|s| format!("ok {}\n", s.project.as_str()))
                     .map_err(launch_error)
-            } else if let Some(cli) = std::str::from_utf8(&input)
-                .ok()
-                .and_then(|s| s.strip_prefix("start "))
-                .and_then(|s| s.strip_suffix('\n'))
-                .and_then(AgentCli::from_id)
-                .filter(|cli| *cli != AgentCli::Custom)
-            {
-                worker
-                    .start(
-                        &grant,
-                        cli,
-                        Arc::clone(&peer),
-                        proof,
-                        Arc::clone(&self.root),
-                    )
-                    .await
-                    .map(|()| "ok\n".to_owned())
             } else {
-                Err(launch_error("Unknown worker request."))
+                match parse_request(&input) {
+                    Some(request) => worker.handle(&grant, request, Arc::clone(&peer), proof, Arc::clone(&self.root)).await,
+                    None => Err(launch_error("Unknown worker or task request.")),
+                }
             };
             let line = reply
                 .unwrap_or_else(|e| format!("error {}\n", e.message.replace(['\r', '\n'], " ")));
@@ -187,8 +173,46 @@ impl Receiver {
     }
 }
 
+enum Request<'a> {
+    Start(AgentCli, Option<&'a str>),
+    Create(&'a str),
+}
+
+fn parse_request(input: &[u8]) -> Option<Request<'_>> {
+    let text = std::str::from_utf8(input).ok()?.strip_suffix('\n')?;
+    let mut parts = text.split(' ');
+    let verb = parts.next()?;
+    let first = parts.next()?;
+    let arg = parts.next();
+    if parts.next().is_some() { return None; }
+    let name_valid = |s: &str| !s.is_empty() && s.len() <= 64 && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c,b'-'|b'_'));
+    match verb {
+        "create" if arg.is_none() && name_valid(first) => Some(Request::Create(first)),
+        "start" if arg.is_none_or(name_valid) => AgentCli::from_id(first).filter(|cli| *cli != AgentCli::Custom).map(|cli| Request::Start(cli,arg)),
+        _ => None,
+    }
+}
+
+struct Caller {
+    peer: Arc<dyn LocalRunPeer>,
+    socket: std::os::unix::net::UnixStream,
+    reservation: ReservationAuthority,
+    root: Arc<RunDirectory>,
+}
+
+impl tauminus_app::TaskRunAuthority for Caller {
+    fn check(&self) -> Result<(), tauminus_app::ports::ExecError> {
+        if !self.peer.owns(&self.socket) || !self.reservation.authorized() || self.root.cwd().is_err() {
+            return Err(tauminus_app::ports::ExecError::ScopeChanged("The calling run or saved project changed.".into()));
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct WorkerLauncher {
     pub(super) projects: Arc<Projects>,
+    pub(super) approved_setup: (String, Vec<Vec<String>>),
     pub(super) shells: LocalShells,
     pub(super) sessions: Arc<SessionManager>,
     pub(super) agents: Arc<AgentSessions>,
@@ -208,19 +232,32 @@ impl OutputSink for WorkerOutput {
 }
 
 impl WorkerLauncher {
-    async fn start(
+    async fn handle(
         &self,
         parent: &RunGrant,
-        cli: AgentCli,
+        request: Request<'_>,
         peer: Arc<dyn LocalRunPeer>,
         proof: std::os::unix::net::UnixStream,
         root: Arc<RunDirectory>,
-    ) -> Result<(), CommandError> {
+    ) -> Result<String, CommandError> {
+        use tauminus_app::TaskRunAuthority;
         let scope = parent.scope().map_err(launch_error)?;
         let token = tauminus_agents::runtime::plain_launch_token().map_err(launch_error)?;
         let reservation = parent
             .reserve_worker(&token, AgentMode::Supervised)
             .map_err(launch_error)?;
+        let authority = Arc::new(Caller { peer, socket: proof, reservation: reservation.authority(), root });
+        authority.check().map_err(launch_error)?;
+        let generated = format!("worker-{}", token.as_str());
+        let (cli, task) = match request {
+            Request::Create(name) => (None, name),
+            Request::Start(cli, name) => (Some(cli), name.unwrap_or(&generated)),
+        };
+        let (tree, setup) = self.projects.create_for_run(&scope.project, &scope.folder, task, &self.approved_setup,
+            Arc::clone(&authority) as Arc<dyn TaskRunAuthority>).await.map_err(launch_error)?;
+        setup.map_err(|why| launch_error(format!("{} was created but setup failed: {why}", tree.branch)))?;
+        let reply = format!("ok {}\n", tree.branch);
+        let Some(cli) = cli else { return Ok(reply); };
         let (key, attach) = self.agents.reserve_plain(&scope.host, &token)?;
         let conversation =
             tauminus_agents::runtime::plain_conversation(cli, &[]).map_err(launch_error)?;
@@ -255,21 +292,21 @@ impl WorkerLauncher {
             .env
             .push(("TAUMINUS_PARENT_SOCKET".into(), String::new()));
         let session_slot = self.sessions.reserve()?;
-        let saved = reservation
-            .hold_project(&self.projects)
-            .await
-            .map_err(launch_error)?;
+        let identity = tree.identity.as_deref().ok_or_else(|| launch_error("The new checkout could not be verified."))?;
+        let checkout = self.projects.task_checkout(&scope.project, &scope.folder, &tree.branch, tree.path.as_str(), identity).await.map_err(launch_error)?;
+        let identity = checkout.directory_identity().ok_or_else(|| launch_error("The new checkout directory could not be verified."))?;
+        let directory = RunDirectory::open(Path::new(tree.path.as_str()))?;
+        let physical = directory.file.metadata().map_err(launch_error)?;
+        if physical.dev() != identity.device || physical.ino() != identity.inode {
+            return Err(launch_error("The selected worker checkout was replaced."));
+        }
+        checkout.confirm_identity().await.map_err(launch_error)?;
+        let saved = RunProject::hold_checkout(checkout, &scope.project, &scope.host, &scope.folder).map_err(launch_error)?;
         let local = self.shells.clone();
         let size = self.size;
-        let expected_folder = scope.folder.clone();
         let (stream, receipt) = tauri::async_runtime::spawn_blocking(move || {
-            if !peer.owns(&proof) {
-                return Err(launch_error("The calling process left its parent run."));
-            }
-            if root.path.to_str() != Some(expected_folder.as_str()) {
-                return Err(launch_error("The parent project folder changed."));
-            }
-            let cwd = root.cwd()?;
+            authority.check().map_err(launch_error)?;
+            let cwd = directory.cwd()?;
             let receipt = reservation
                 .dispatch(&saved, |_, _| {
                     shell.cwd = Some(cwd);
@@ -309,7 +346,7 @@ impl WorkerLauncher {
             let request = StartRequest {
                 host: scope.host,
                 project: Some(scope.project),
-                folder: Some(scope.folder),
+                folder: Some(tree.path.to_string()),
                 mode: AgentMode::Supervised,
                 cli,
                 args: vec![],
@@ -335,6 +372,6 @@ impl WorkerLauncher {
         if enrolled.is_err() {
             let _ = self.sessions.close(session);
         }
-        enrolled
+        enrolled.map(|()| reply)
     }
 }
