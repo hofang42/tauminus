@@ -1,0 +1,38 @@
+name: Verify native provider token transport
+on:
+  push:
+    branches: [verify/773-provider-transport]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 65
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare native desktop libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libudev-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev xvfb xauth
+          mkdir -p apps/desktop/dist
+      - name: Test provider destinations and redirect refusal
+        run: |
+          set -euo pipefail
+          cargo test --locked -p tauminus-forge --lib provider_token | tee "$RUNNER_TEMP/transport.log"
+          grep -F 'provider_token_requests_use_the_fixed_api_and_keep_credentials_in_sensitive_headers ... ok' "$RUNNER_TEMP/transport.log"
+          grep -F 'provider_token_request_refuses_redirect_and_only_the_first_receiver_gets_the_header ... ok' "$RUNNER_TEMP/transport.log"
+      - name: Check encrypted records, IPC and regenerated bindings
+        run: |
+          set -euo pipefail
+          cargo test --locked -p tauminus-app -p tauminus-store --lib provider_token | tee "$RUNNER_TEMP/storage.log"
+          grep -F 'provider_token_requires_unlock_and_failed_save_preserves_prior_record ... ok' "$RUNNER_TEMP/storage.log"
+          grep -F 'provider_tokens_are_encrypted_local_records_separate_from_syncable_identities ... ok' "$RUNNER_TEMP/storage.log"
+          xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- provider_token_ipc command_lists_agree export_typescript_bindings | tee "$RUNNER_TEMP/ipc.log"
+          grep -F 'provider_token_ipc_reports_only_presence_and_respects_lock_and_removal ... ok' "$RUNNER_TEMP/ipc.log"
+          grep -F 'export_typescript_bindings ... ok' "$RUNNER_TEMP/ipc.log"
+          git diff --exit-code -- apps/desktop/src/ipc/bindings.ts

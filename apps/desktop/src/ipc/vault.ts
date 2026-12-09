@@ -27,6 +27,8 @@ export type {
 
 /** The vault. Secrets go in; only whether one is stored comes back. */
 export interface VaultClient {
+  providerTokenPresent(provider: string): Promise<boolean>;
+  setProviderToken(provider: string, token: string | null): Promise<void>;
   status(): Promise<VaultStatusSpec>;
   create(password: string): Promise<void>;
   unlock(password: string): Promise<void>;
@@ -68,6 +70,8 @@ async function done(result: Result<null>): Promise<void> {
 }
 
 export const tauriVault: VaultClient = {
+  providerTokenPresent: (provider) => unwrap(commands.vaultProviderTokenPresent(provider)),
+  setProviderToken: (provider, token) => done(commands.vaultSetProviderToken(provider, token)),
   status: () => unwrap(commands.vaultStatus()),
   create: (password) => done(commands.vaultCreate(password)),
   unlock: (password) => done(commands.vaultUnlock(password)),

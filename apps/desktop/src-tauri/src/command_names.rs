@@ -243,6 +243,8 @@ const COMMANDS: &[&str] = &[
     "clipboard_osc52_read",
     "clipboard_allow_session",
     "clipboard_allow_host",
+    "vault_provider_token_present",
+    "vault_set_provider_token",
     "vault_status",
     "vault_create",
     "vault_unlock",

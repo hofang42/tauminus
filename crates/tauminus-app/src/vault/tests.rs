@@ -11,6 +11,7 @@ use super::*;
 pub(crate) struct Memory {
     password: StdMutex<Option<String>>,
     identities: Arc<StdMutex<Vec<Identity>>>,
+    tokens: StdMutex<HashMap<TokenProvider, Secret>>,
     keychain: StdMutex<bool>,
     /// The keychain slot asks for the presence check, as its kind does in
     /// the file: asked for the other kind, it opens nothing.
@@ -28,6 +29,7 @@ pub(crate) struct Memory {
 struct MemoryOpen {
     owner: Arc<Memory>,
     identities: Vec<Identity>,
+    tokens: HashMap<TokenProvider, Secret>,
 }
 
 impl VaultBackend for Arc<Memory> {
@@ -44,6 +46,7 @@ impl VaultBackend for Arc<Memory> {
         Ok(Box::new(MemoryOpen {
             owner: Arc::clone(self),
             identities: Vec::new(),
+            tokens: HashMap::new(),
         }))
     }
 
@@ -53,6 +56,7 @@ impl VaultBackend for Arc<Memory> {
             Some(p) if p == password.as_str() => Ok(Box::new(MemoryOpen {
                 owner: Arc::clone(self),
                 identities: self.identities.lock().unwrap().clone(),
+                tokens: self.tokens.lock().unwrap().clone(),
             })),
             Some(_) => Err(VaultError::WrongKey),
         }
@@ -68,6 +72,7 @@ impl VaultBackend for Arc<Memory> {
         Ok(Box::new(MemoryOpen {
             owner: Arc::clone(self),
             identities: self.identities.lock().unwrap().clone(),
+            tokens: self.tokens.lock().unwrap().clone(),
         }))
     }
 
@@ -95,6 +100,22 @@ impl VaultBackend for Arc<Memory> {
 }
 
 impl OpenVault for MemoryOpen {
+    fn provider_token(&self, provider: TokenProvider) -> Result<Option<Secret>, VaultError> {
+        Ok(self.tokens.get(&provider).cloned())
+    }
+    fn set_provider_token(
+        &mut self,
+        provider: TokenProvider,
+        value: Option<&Secret>,
+    ) -> Result<(), VaultError> {
+        if let Some(value) = value {
+            self.tokens.insert(provider, value.clone());
+        } else {
+            self.tokens.remove(&provider);
+        }
+        Ok(())
+    }
+
     fn identities(&self) -> Result<Vec<Identity>, VaultError> {
         Ok(self.identities.clone())
     }
@@ -216,6 +237,7 @@ impl OpenVault for MemoryOpen {
             .lock()
             .unwrap()
             .clone_from(&self.identities);
+        self.owner.tokens.lock().unwrap().clone_from(&self.tokens);
         Ok(())
     }
 }
@@ -1251,4 +1273,46 @@ async fn third_wrong_password_pauses_unlocks_until_five_minutes_pass() {
     );
     tokio::time::advance(Duration::from_mins(5)).await;
     vault.unlock(secret("correct horse")).await.unwrap();
+}
+
+#[tokio::test]
+async fn provider_token_requires_unlock_and_failed_save_preserves_prior_record() {
+    let (memory, vault) = vault();
+    let provider = TokenProvider::GitHub;
+    let password = || Secret::new("fixture master password".into());
+    let token = |value: &str| Some(Secret::new(value.to_owned()));
+    vault.create(password()).await.unwrap();
+    vault
+        .set_provider_token(provider, token("fixture-original"))
+        .await
+        .unwrap();
+    assert!(
+        vault
+            .set_provider_token(provider, token("bad\nheader"))
+            .await
+            .is_err()
+    );
+    *memory.failing.lock().unwrap() = Some(VaultError::Conflict);
+    assert_eq!(
+        vault
+            .set_provider_token(provider, token("fixture-new"))
+            .await,
+        Err(VaultError::Conflict)
+    );
+    assert!(!vault.is_open().await);
+    assert!(matches!(
+        vault.provider_token(provider).await,
+        Err(VaultError::Locked)
+    ));
+    *memory.failing.lock().unwrap() = None;
+    vault.unlock(password()).await.unwrap();
+    assert_eq!(
+        vault
+            .provider_token(provider)
+            .await
+            .unwrap()
+            .as_deref()
+            .map(String::as_str),
+        Some("fixture-original")
+    );
 }

@@ -902,6 +902,8 @@ export const commands = {
 	clipboardAllowSession: (sessionId: SessionHandle, access: ClipboardAccessSpec) => typedError<null, CommandError>(__TAURI_INVOKE("clipboard_allow_session", { sessionId, access })),
 	/**  Persists OSC 52 clipboard access for this session's saved host in settings. */
 	clipboardAllowHost: (sessionId: SessionHandle, access: ClipboardAccessSpec) => typedError<ClipboardHostAllowView_Serialize, CommandError>(__TAURI_INVOKE("clipboard_allow_host", { sessionId, access })),
+	vaultProviderTokenPresent: (provider: string) => typedError<boolean, CommandError>(__TAURI_INVOKE("vault_provider_token_present", { provider })),
+	vaultSetProviderToken: (provider: string, token: string | null) => typedError<null, CommandError>(__TAURI_INVOKE("vault_set_provider_token", { provider, token })),
 	vaultStatus: () => typedError<VaultStatusSpec, CommandError>(__TAURI_INVOKE("vault_status")),
 	/**  Creates the vault with a master password of at least 8 characters. */
 	vaultCreate: (password: string) => typedError<null, CommandError>(__TAURI_INVOKE("vault_create", { password })),

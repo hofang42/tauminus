@@ -94,6 +94,7 @@ pub use project_files::{
     Baseline, CreateKind, Expected, FsEntry, MetadataReason, ProjectFiles, ProjectFilesError,
     ProjectListing, ProjectScope, RangeOutcome, ReadOutcome, SaveGate, WriteOptions, WriteOutcome,
 };
+pub use projects::forge_credentials::{ForgeRead, ForgeTransport};
 pub use projects::{
     AddedProject, BROWSE_LIMIT, Browse, BrowsedFolder, ForgeLookup, GitInfo, PathRefusal,
     ProjectEntry, ProjectMark, Projects, ProjectsError, TaskCheckout, TaskWorktree,

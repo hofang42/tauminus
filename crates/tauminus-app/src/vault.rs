@@ -390,12 +390,59 @@ pub trait VaultBackend: Send + Sync + 'static {
     fn recordings_public(&self) -> Option<[u8; 32]>;
 }
 
+/// The service or agent whose credential is stored on this device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TokenProvider {
+    GitHub,
+    Linear,
+    ClaudeCode,
+    Codex,
+    OpenCode,
+    GeminiCli,
+}
+
+impl TokenProvider {
+    /// Stable names used in settings and vault records.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::Linear => "linear",
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+            Self::OpenCode => "opencode",
+            Self::GeminiCli => "gemini-cli",
+        }
+    }
+
+    /// Reject arbitrary record names supplied by a caller.
+    pub fn parse(id: &str) -> Result<Self, VaultError> {
+        match id {
+            "github" => Ok(Self::GitHub),
+            "linear" => Ok(Self::Linear),
+            "claude-code" => Ok(Self::ClaudeCode),
+            "codex" => Ok(Self::Codex),
+            "opencode" => Ok(Self::OpenCode),
+            "gemini-cli" => Ok(Self::GeminiCli),
+            _ => Err(VaultError::Invalid("Unknown token provider.".into())),
+        }
+    }
+}
+
 /// An unlocked vault. Changes are kept in memory until `save`.
 pub trait OpenVault: Send {
     fn identities(&self) -> Result<Vec<Identity>, VaultError>;
     /// One identity, decoding only its record. O(log n).
     fn identity(&self, id: &str) -> Result<Option<Identity>, VaultError>;
     fn identity_count(&self) -> usize;
+    /// Device-local credentials are separate from identities eligible for sync.
+    fn provider_token(&self, provider: TokenProvider) -> Result<Option<Secret>, VaultError>;
+    /// Replace or remove a single provider credential.
+    fn set_provider_token(
+        &mut self,
+        provider: TokenProvider,
+        value: Option<&Secret>,
+    ) -> Result<(), VaultError>;
     fn put_identity(&mut self, identity: &Identity) -> Result<(), VaultError>;
     fn remove_identity(&mut self, id: &str) -> bool;
     fn change_password(&mut self, password: &Secret) -> Result<(), VaultError>;
@@ -902,6 +949,37 @@ impl Vault {
     /// the app starts.
     pub fn set_secret_source(&self, source: Arc<dyn SecretSource>) {
         let _ = self.secrets.set(source);
+    }
+
+    /// Reads one token for its native receiver without extending the idle timeout.
+    pub async fn provider_token(
+        &self,
+        provider: TokenProvider,
+    ) -> Result<Option<Secret>, VaultError> {
+        self.with_open_as(false, move |vault| Ok(vault.provider_token(provider)?))
+            .await
+    }
+
+    /// Stores a token only in the encrypted local vault. None removes the record.
+    pub async fn set_provider_token(
+        &self,
+        provider: TokenProvider,
+        value: Option<Secret>,
+    ) -> Result<(), VaultError> {
+        if value.as_deref().is_some_and(|token| {
+            token.is_empty()
+                || token.len() > MAX_SECRET
+                || token.bytes().any(|c| !c.is_ascii_graphic())
+        }) {
+            return Err(VaultError::Invalid(
+                "Enter a nonempty token without spaces or control characters.".into(),
+            ));
+        }
+        self.with_open(move |vault| {
+            vault.set_provider_token(provider, value.as_ref())?;
+            saved(vault)
+        })
+        .await
     }
 
     pub async fn sync_preferences(&self) -> Result<crate::ports::SyncPreferences, VaultError> {

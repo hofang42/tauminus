@@ -386,6 +386,38 @@ impl Opened {
 }
 
 impl OpenPort for Opened {
+    fn provider_token(
+        &self,
+        provider: tauminus_app::vault::TokenProvider,
+    ) -> Result<Option<Secret>, VaultError> {
+        self.vault
+            .get(&format!("provider-token-{}", provider.id()))
+            .map(|value| {
+                std::str::from_utf8(value)
+                    .map(|s| Secret::new(s.to_owned()))
+                    .map_err(|_| {
+                        VaultError::Corrupt("The provider token record is damaged.".into())
+                    })
+            })
+            .transpose()
+    }
+
+    fn set_provider_token(
+        &mut self,
+        provider: tauminus_app::vault::TokenProvider,
+        value: Option<&Secret>,
+    ) -> Result<(), VaultError> {
+        let key = format!("provider-token-{}", provider.id());
+        if let Some(value) = value {
+            self.vault
+                .put(&key, value.as_bytes().to_vec())
+                .map_err(port_error)?;
+        } else {
+            self.vault.remove(&key);
+        }
+        Ok(())
+    }
+
     fn identities(&self) -> Result<Vec<Identity>, VaultError> {
         self.vault
             .ids()

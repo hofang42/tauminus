@@ -241,6 +241,8 @@
     "allow-clipboard-osc52-read",
     "allow-clipboard-allow-session",
     "allow-clipboard-allow-host",
+    "allow-vault-provider-token-present",
+    "allow-vault-set-provider-token",
     "allow-vault-status",
     "allow-vault-create",
     "allow-vault-unlock",
