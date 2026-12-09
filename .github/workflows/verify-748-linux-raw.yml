@@ -44,7 +44,7 @@ jobs:
           peer=apps/desktop/src-tauri/src/agents/chat/peer.rs
           tests=apps/desktop/src-tauri/src/agents/chat/tests.rs
           chat=apps/desktop/src-tauri/src/agents/chat.rs
-          git restore --source="$BASE" -- "$peer" "$chat"
+          git restore --source="$BASE" -- "$peer" "$chat" apps/desktop/src-tauri/src/agents/chat/tests/restart.rs
           test "$(git hash-object "$chat")" = "$(git rev-parse "$BASE:$chat")"
           test "$(git hash-object "$peer")" = "$(git rev-parse "$BASE:$peer")"
           test "$(git hash-object "$tests")" = "$(git rev-parse "$CANDIDATE:$tests")"
@@ -63,7 +63,7 @@ jobs:
           peer=apps/desktop/src-tauri/src/agents/chat/peer.rs
           tests=apps/desktop/src-tauri/src/agents/chat/tests.rs
           chat=apps/desktop/src-tauri/src/agents/chat.rs
-          git restore --source="$CANDIDATE" -- "$peer" "$chat"
+          git restore --source="$CANDIDATE" -- "$peer" "$chat" apps/desktop/src-tauri/src/agents/chat/tests/restart.rs
           git diff --exit-code
           sha256sum "$peer" "$chat" "$tests" | tee ../evidence/green.sha256
           rustfmt --check --edition 2024 --config skip_children=true "$peer" "$chat" "$tests" apps/desktop/src-tauri/src/ipc_tests.rs
