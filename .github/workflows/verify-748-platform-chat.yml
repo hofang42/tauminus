@@ -1,0 +1,40 @@
+name: Verify desktop Clippy for chat review
+on:
+  push:
+    branches: [verify/748-platform-chat-*]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: b6b968f860361ef7fbcd6ec0ae42e4dccbec4a45
+      - name: Verify checkout
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "b6b968f860361ef7fbcd6ec0ae42e4dccbec4a45"
+          mkdir -p apps/desktop/dist
+      - name: Verify pinned Rust and Clippy
+        run: |
+          rustc --version --verbose
+          cargo clippy --version
+      - name: Restore Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        continue-on-error: true
+        with:
+          save-if: 'false'
+      - name: Layer dependency rules
+        run: cargo xtask deps
+      - name: Check desktop with warnings denied
+        run: cargo clippy -p tauminus-desktop --all-targets --locked -- -D warnings
