@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Test coverage and budget boundaries
         run: python3 -B ci/bench_mixed_test.py
       - name: Install the native desktop and loopback fixture dependencies
@@ -30,28 +31,55 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Build the release benchmark
+      - name: Build matched releases from the same application revision
         env:
           VITE_TAUMINUS_BENCH: "1"
+          BASE: d70ccb41083724d4d01fb50c33562317f2b61e63
         run: |
-          cd apps/desktop
+          set -eu -o pipefail
+          test "$(git rev-parse "$GITHUB_SHA^")" = "$BASE"
+          mkdir mixed-out "$RUNNER_TEMP/mixed-pair"
+          cp ci/bench_pane_paint.py "$RUNNER_TEMP/mixed-pair/prepare.py"
+          cp ci/bench_row_receiver.diff "$RUNNER_TEMP/mixed-pair/receiver.diff"
+          gcc -D_FORTIFY_SOURCE=2 -Wall -Wextra -Werror -O1 -fno-optimize-sibling-calls -fno-omit-frame-pointer -fPIC -shared -o "$RUNNER_TEMP/mixed-pair/profile.so" ci/bench_sample_alloc.c -ldl
+          sudo install -m 0755 "$RUNNER_TEMP/mixed-pair/profile.so" /usr/lib/x86_64-linux-gnu/libtauminusalloc.so
+          git switch --detach "$BASE"
+          git apply "$RUNNER_TEMP/mixed-pair/receiver.diff"
           pnpm install --frozen-lockfile
-          pnpm exec vite build --mode bench-mixed
-          cd ../..
-          cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol -p xtask
-      - name: Measure the desktop with only loopback networking
+          for side in reference candidate; do
+            if [ "$side" = candidate ]; then cargo clean --release -p tauminus-desktop; fi
+            python3 "$RUNNER_TEMP/mixed-pair/prepare.py" "$side"
+            (cd apps/desktop && pnpm exec vite build --mode bench-mixed)
+            sha256sum apps/desktop/src/features/workspace/PaneTree.tsx >> mixed-out/provenance.txt
+            cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol -p xtask
+            install -m 0755 target/release/tauminus-desktop "$RUNNER_TEMP/mixed-pair/$side"
+            if [ "$side" = reference ]; then install -m 0755 target/release/xtask "$RUNNER_TEMP/mixed-pair/xtask"; fi
+            {
+              echo "$side application_revision $(git rev-parse HEAD) tree $(git rev-parse HEAD^{tree}) experiment $GITHUB_SHA"
+              sha256sum "$RUNNER_TEMP/mixed-pair/$side" "$RUNNER_TEMP/mixed-pair/prepare.py" apps/desktop/node_modules/@xterm/xterm/lib/xterm.mjs
+            } >> mixed-out/provenance.txt
+          done
+          cat mixed-out/provenance.txt
+      - name: Run two matched pairs in balanced order with only loopback networking
         env:
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
         run: |
-          sudo --preserve-env=WEBKIT_DISABLE_DMABUF_RENDERER unshare --net bash -eu -c '
-            ip link set lo up
-            exec runuser -u "$1" -- xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
-              python3 -B ci/bench_mixed.py target/release/tauminus-desktop target/release/xtask mixed-out
-          ' bash "$(id -un)"
+          set -eu
+          result=0
+          for round in reference-1 candidate-1 candidate-2 reference-2 candidate-profile reference-profile; do
+            side="${round%-*}"
+            case "$round" in *-profile) export TAUMINUS_DIAG_LIBRARY=/usr/lib/x86_64-linux-gnu/libtauminusalloc.so ;; *) unset TAUMINUS_DIAG_LIBRARY ;; esac
+            sudo --preserve-env=WEBKIT_DISABLE_DMABUF_RENDERER,TAUMINUS_DIAG_LIBRARY unshare --net bash -eu -c '
+              ip link set lo up
+              exec runuser -u "$1" -- xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+                python3 -B "$5" "$2" "$3" "$4"
+            ' bash "$(id -un)" "$RUNNER_TEMP/mixed-pair/$side" "$RUNNER_TEMP/mixed-pair/xtask" "mixed-out/$round" "ci/bench_mixed.py" || result=1
+          done
+          exit "$result"
       - name: Keep timestamps, measurements and logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mixed-load-linux
+          name: mixed-load-linux-pane-paint
           path: mixed-out
           if-no-files-found: ignore
