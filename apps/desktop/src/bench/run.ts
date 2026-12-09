@@ -747,7 +747,6 @@ export async function finishBenchmark(
     if (!slot) throw new Error("The editor benchmark needs a visible terminal");
     // Compare receiver-preserving treatments in reverse order on the same native release.
     // The existing editor benchmark owns the 100 inputs, after-frame text and PTY checks.
-    const trials = [];
     const original = slot.style.visibility;
     for (const [index, treatment] of [
       "baseline", "veil", "editor-layer", "covered", "covered", "editor-layer", "veil", "baseline",
@@ -774,13 +773,18 @@ export async function finishBenchmark(
         }, false);
         if (result.errors.length || result.keys?.n !== 100)
           throw new Error("Incomplete editor trial " + index + ": " + result.errors.join(", "));
-        trials.push({ treatment, ...result });
+        if (index === 0) editor = result;
+        // Each note fits through cmd.exe independently. Wait for the same
+        // shell to acknowledge it before beginning the next full trial.
+        note(quiet, "Windows editor trial " + JSON.stringify({ index, treatment, ...result }));
+        const receipt = pendingNotes.get(quiet.terminal);
+        if (!receipt || !(await waitFor(() => floodFinished(quiet, receipt), 30_000)))
+          throw new Error("The shell did not acknowledge trial " + index);
       } finally {
         slot.style.visibility = original;
         style.remove();
       }
     }
-    editor = { ...trials[0], trials };
   } catch (error) {
     editor = { error: error instanceof Error ? error.message : String(error) };
   }
