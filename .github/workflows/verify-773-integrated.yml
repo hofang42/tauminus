@@ -28,18 +28,20 @@ jobs:
       - name: Check out the task-loop integration
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 49be4dced1c50e7697e966095abfa82f069f7f2d
+          ref: b5a6d433a774c4bca9beb4992a550f0969875a26
           persist-credentials: false
 
       - name: Verify the source and prepare an empty Cargo target
         run: |
-          test "$(git rev-parse HEAD)" = '49be4dced1c50e7697e966095abfa82f069f7f2d'
+          test "$(git rev-parse HEAD)" = 'b5a6d433a774c4bca9beb4992a550f0969875a26'
           test ! -e "$CARGO_TARGET_DIR"
           mkdir "$CARGO_TARGET_DIR"
           mkdir -p apps/desktop/dist
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev \
+          sudo apt-get install -y openssh-server libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev \
             libayatana-appindicator3-dev librsvg2-dev zlib1g-dev xvfb xauth
+          sudo mkdir -p /run/sshd
+          test -x /usr/sbin/sshd
           rustup show active-toolchain || rustup toolchain install
           rustc -V | grep -E '^rustc 1\.99\.1 '
 
@@ -76,3 +78,9 @@ jobs:
             grep -F "$test ... ok" "$RUNNER_TEMP/desktop.log"
           done
           git diff --exit-code -- apps/desktop/src/ipc/bindings.ts
+
+      - name: Verify saved-host worktree identity with real OpenSSH
+        run: |
+          set -euo pipefail
+          cargo test --locked -p tauminus-ssh --test openssh saved_host_task_worktree_requires_the_reviewed_connection_and_repository -- --nocapture | tee "$RUNNER_TEMP/ssh.log"
+          grep -F 'saved_host_task_worktree_requires_the_reviewed_connection_and_repository ... ok' "$RUNNER_TEMP/ssh.log"
