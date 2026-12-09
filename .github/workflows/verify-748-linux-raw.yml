@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 75
     env:
       BASE: e0ad28245ce78c76976b4d9dc8c47904ea5809de
-      CANDIDATE: 891ccbf1035ac847c0fcdd598924eb9afb645b66
+      CANDIDATE: 1b1c21cf3d0e4e71b053454b6912f78804a99286
       CARGO_BUILD_JOBS: "3"
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -24,9 +24,9 @@ jobs:
       - name: Prepare native fixtures
         run: |
           set -euo pipefail
-          git fetch --depth=2 origin refs/heads/verify/source-748-raw-close
+          git fetch --depth=3 origin refs/heads/verify/source-748-raw-close
           test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
-          test "$(git rev-parse "$CANDIDATE^")" = "$BASE"
+          git merge-base --is-ancestor "$BASE" "$CANDIDATE"
           git worktree add --detach product "$CANDIDATE"
           mkdir -p evidence product/apps/desktop/dist
           sudo apt-get update -qq
