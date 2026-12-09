@@ -25,15 +25,15 @@ jobs:
       CARGO_TERM_COLOR: never
       RUSTFLAGS: -D warnings
     steps:
-      - name: Check out combined picker and service ports
+      - name: Check out the review feedback candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 0654726efae56c969663fe2640f530a7b7bf7db0
+          ref: 3931455727ec0d2f221292ebabba40366900a778
           persist-credentials: false
 
       - name: Verify the source and prepare an empty Cargo target
         run: |
-          test "$(git rev-parse HEAD)" = '0654726efae56c969663fe2640f530a7b7bf7db0'
+          test "$(git rev-parse HEAD)" = '3931455727ec0d2f221292ebabba40366900a778'
           test ! -e "$CARGO_TARGET_DIR"
           mkdir "$CARGO_TARGET_DIR"
           mkdir -p apps/desktop/dist
@@ -62,10 +62,20 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: cargo fmt --all --check
 
-      - name: Loopback service port IPC receiver
+      - name: App review contents
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
-          "$RUNNER_TEMP/native-test" tauminus-desktop ipc_tests::task_worktrees::project_task_port_observes_a_real_loopback_conflict_for_the_selected_checkout
+          "$RUNNER_TEMP/native-test" tauminus-app projects::worktrees::review_feedback::tests::review_feedback_includes_failed_checks_and_current_review_comments
+
+      - name: App changed review source
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          "$RUNNER_TEMP/native-test" tauminus-app projects::worktrees::review_feedback::tests::review_feedback_rejects_another_pull_request_repository_branch_or_head
+
+      - name: Native GitHub review receiver
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          "$RUNNER_TEMP/native-test" tauminus-desktop ipc_tests::task_worktrees::review_feedback::task_feedback_verifies_checkout_project_and_pull_request_head
 
       - name: Command registration
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
