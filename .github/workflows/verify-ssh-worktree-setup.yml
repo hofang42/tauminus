@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Verify reviewed SSH worktree setup
+on:
+  push:
+    branches: [verify/773-ssh-worktree-setup]
+permissions:
+  contents: read
+jobs:
+  receiver:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c4074c83c2d42c2acb541d016fc7fa65dfc47fb0
+          persist-credentials: false
+      - name: Install OpenSSH and Linux desktop dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = 'c4074c83c2d42c2acb541d016fc7fa65dfc47fb0'
+          sudo apt-get update
+          sudo apt-get install -y tmux openssh-server libwebkit2gtk-4.1-dev libxdo-dev libudev-dev libssl-dev zlib1g-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth
+          sudo mkdir -p /run/sshd
+          mkdir -p apps/desktop/dist
+          test -x /usr/sbin/sshd
+      - name: Exercise setup and launch over a real OpenSSH server
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p tauminus-ssh --test openssh saved_host_task_worktree_requires_the_reviewed_connection_and_repository -- --nocapture | tee "$RUNNER_TEMP/ssh.log"
+          grep -F 'saved_host_task_worktree_requires_the_reviewed_connection_and_repository ... ok' "$RUNNER_TEMP/ssh.log"
+      - name: Check local and issue-selected setup and generated IPC
+        shell: bash
+        run: |
+          set -euo pipefail
+          xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- github_issue_selection_keeps_its_repository_and_checkout_through_creation project_worktree_setup selected_task_agent export_typescript_bindings | tee "$RUNNER_TEMP/desktop.log"
+          grep -F 'export_typescript_bindings ... ok' "$RUNNER_TEMP/desktop.log"
+          grep -F 'project_worktree_setup_runs_only_the_reviewed_commands_in_the_new_checkout ... ok' "$RUNNER_TEMP/desktop.log"
+          grep -F 'github_issue_selection_keeps_its_repository_and_checkout_through_creation ... ok' "$RUNNER_TEMP/desktop.log"
+          git diff --exit-code -- apps/desktop/src/ipc/bindings.ts
