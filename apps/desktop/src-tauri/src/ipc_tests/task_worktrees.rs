@@ -63,6 +63,7 @@ fn reviewed_task_branch_actions_update_only_the_selected_local_and_remote_refs()
     assert!(action(Some("integration"), fresh.as_str()).is_err());
     assert_ne!(run_test_git(&occupied, &["rev-parse", "HEAD"]), head);
     run_test_git(&f.root, &["worktree", "remove", occupied.to_str().unwrap()]);
+    run_test_git(&f.root, &["config", "worktree.useRelativePaths", "true"]);
     let registrations = run_test_git(&f.root, &["worktree", "list", "--porcelain"]);
     action(Some("integration"), fresh.as_str()).unwrap();
     assert_eq!(
@@ -70,6 +71,12 @@ fn reviewed_task_branch_actions_update_only_the_selected_local_and_remote_refs()
         registrations
     );
     assert_eq!(run_test_git(&f.root, &["rev-parse", "integration"]), head);
+    run_test_git(
+        &f.root,
+        &["worktree", "add", occupied.to_str().unwrap(), "integration"],
+    );
+    assert_eq!(run_test_git(&occupied, &["rev-parse", "HEAD"]), head);
+    run_test_git(&f.root, &["worktree", "remove", occupied.to_str().unwrap()]);
     assert_eq!(run_test_git(&f.root, &["rev-parse", "HEAD"]), original);
     let remote = f.scratch.0.join("fixture.git");
     run_test_git(&f.root, &["init", "--bare", remote.to_str().unwrap()]);

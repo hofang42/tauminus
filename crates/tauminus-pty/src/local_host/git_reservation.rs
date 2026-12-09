@@ -156,7 +156,11 @@ async fn worktree(
         .ok_or_else(|| ExecError::Spawn("Missing Git checkout".into()))?
         + 2;
     command.argv.truncate(end);
-    command.argv.push("worktree".into());
+    command.argv.extend([
+        "-c".into(),
+        "worktree.useRelativePaths=false".into(),
+        "worktree".into(),
+    ]);
     command.argv.extend(args);
     command.stdin = None;
     command.atomic_stdin = false;
