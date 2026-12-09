@@ -13,7 +13,7 @@ jobs:
       matrix:
         include:
           - component: reviewed-git
-            revision: be277035320d74901250edb1afb6cc111cd13193
+            revision: 00b44afa6530853107794c8af9f4f72b43247ebd
     name: ${{ matrix.component }}
     env:
       CARGO_INCREMENTAL: '0'
@@ -34,7 +34,7 @@ jobs:
         if: matrix.component == 'reviewed-git'
         run: |
           set -euo pipefail
-          cargo test --locked -p tauminus-pty --lib -- reviewed_task_reservation | tee "$RUNNER_TEMP/reservation.log"
+          cargo test --locked -p tauminus-pty --lib -- reviewed_task_ | tee "$RUNNER_TEMP/reservation.log"
           grep -E 'test .*reviewed_task_reservation.* \.\.\. ok' "$RUNNER_TEMP/reservation.log"
           xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- reviewed_task_ command_lists_agree export_typescript_bindings | tee "$RUNNER_TEMP/git.log"
           test "$(grep -cE 'test .*reviewed_task_.* \.\.\. ok' "$RUNNER_TEMP/git.log")" -ge 3
