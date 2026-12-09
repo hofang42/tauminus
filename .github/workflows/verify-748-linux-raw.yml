@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 75
     env:
       BASE: e0ad28245ce78c76976b4d9dc8c47904ea5809de
-      CANDIDATE: 591e37bb9a83ad4b052363a3d9e83ab9155e5441
+      CANDIDATE: c54588352188b2542494767cff44d41ff0532c45
       CARGO_BUILD_JOBS: "3"
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -24,7 +24,7 @@ jobs:
       - name: Prepare native fixtures
         run: |
           set -euo pipefail
-          git fetch --depth=4 origin refs/heads/verify/source-748-raw-close
+          git fetch --depth=5 origin refs/heads/verify/source-748-raw-close
           test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
           git merge-base --is-ancestor "$BASE" "$CANDIDATE"
           git worktree add --detach product "$CANDIDATE"
@@ -44,11 +44,14 @@ jobs:
           peer=apps/desktop/src-tauri/src/agents/chat/peer.rs
           tests=apps/desktop/src-tauri/src/agents/chat/tests.rs
           chat=apps/desktop/src-tauri/src/agents/chat.rs
-          git restore --source="$BASE" -- "$peer" "$chat" apps/desktop/src-tauri/src/agents/chat/tests/restart.rs
+          git switch --detach "$BASE"
+          git restore --source="$CANDIDATE" -- "$tests" apps/desktop/src-tauri/src/ipc_tests.rs
+          git rev-parse HEAD | tee ../evidence/red-base.txt
+          git diff --name-only | tee ../evidence/red-fixture-files.txt
           test "$(git hash-object "$chat")" = "$(git rev-parse "$BASE:$chat")"
           test "$(git hash-object "$peer")" = "$(git rev-parse "$BASE:$peer")"
           test "$(git hash-object "$tests")" = "$(git rev-parse "$CANDIDATE:$tests")"
-          sha256sum "$peer" "$chat" "$tests" | tee ../evidence/red.sha256
+          sha256sum "$peer" "$chat" "$tests" apps/desktop/src-tauri/src/agents/plain.rs | tee ../evidence/red.sha256
           cargo test --locked -p tauminus-desktop --lib --no-run
           set +e
           timeout 150 xvfb-run -a cargo test --locked -p tauminus-desktop --lib -- agents::chat::tests::actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation --exact --nocapture 2>&1 | tee ../evidence/red.log
@@ -63,10 +66,12 @@ jobs:
           peer=apps/desktop/src-tauri/src/agents/chat/peer.rs
           tests=apps/desktop/src-tauri/src/agents/chat/tests.rs
           chat=apps/desktop/src-tauri/src/agents/chat.rs
-          git restore --source="$CANDIDATE" -- "$peer" "$chat" apps/desktop/src-tauri/src/agents/chat/tests/restart.rs
+          git restore --source="$BASE" -- "$tests" apps/desktop/src-tauri/src/ipc_tests.rs
+          git switch --detach "$CANDIDATE"
+          git rev-parse HEAD | tee ../evidence/green-head.txt
           git diff --exit-code
-          sha256sum "$peer" "$chat" "$tests" | tee ../evidence/green.sha256
-          rustfmt --check --edition 2024 --config skip_children=true "$peer" "$chat" "$tests" apps/desktop/src-tauri/src/ipc_tests.rs
+          sha256sum "$peer" "$chat" "$tests" apps/desktop/src-tauri/src/agents/plain.rs | tee ../evidence/green.sha256
+          rustfmt --check --edition 2024 --config skip_children=true "$peer" "$chat" "$tests" apps/desktop/src-tauri/src/{agents/plain.rs,agents/chat/tests/restart.rs,ipc_tests.rs}
           cargo test --locked -p tauminus-desktop --lib --no-run
           timeout 180 xvfb-run -a cargo test --locked -p tauminus-desktop --lib agents::chat:: -- --test-threads=1 --nocapture 2>&1 | tee ../evidence/green.log
           grep -E 'test result: ok\. [1-9][0-9]* passed; 0 failed' ../evidence/green.log
@@ -80,10 +85,10 @@ jobs:
           findings = []
           for line in open("../evidence/clippy.jsonl"):
               message = json.loads(line).get("message", {})
-              if message.get("level") in ("warning", "error") and any(s["is_primary"] and s["file_name"].endswith(("/agents/chat.rs","/agents/chat/peer.rs","/agents/chat/tests.rs","/agents/chat/tests/restart.rs")) for s in message.get("spans", [])):
+              if message.get("level") in ("warning", "error") and any(s["is_primary"] and s["file_name"].endswith(("/agents/chat.rs","/agents/chat/peer.rs","/agents/chat/tests.rs","/agents/chat/tests/restart.rs","/agents/plain.rs")) for s in message.get("spans", [])):
                   findings.append(message["rendered"])
           for finding in findings: print(finding)
-          print(f"chat.rs and peer.rs diagnostics: {len(findings)}")
+          print(f"affected native chat diagnostics: {len(findings)}")
           assert not findings
           PY
       - name: Save native evidence
