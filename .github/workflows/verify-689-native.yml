@@ -25,15 +25,15 @@ jobs:
       CARGO_TERM_COLOR: never
       RUSTFLAGS: -D warnings
     steps:
-      - name: Check out the integrated source
+      - name: Check out the issue picker
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 66bdc88848544134d83932ac37067551de0df548
+          ref: 17436488107b2c2c0d6954994bcaab4fda6f1c7a
           persist-credentials: false
 
       - name: Verify the source and prepare an empty Cargo target
         run: |
-          test "$(git rev-parse HEAD)" = '66bdc88848544134d83932ac37067551de0df548'
+          test "$(git rev-parse HEAD)" = '17436488107b2c2c0d6954994bcaab4fda6f1c7a'
           test ! -e "$CARGO_TARGET_DIR"
           mkdir "$CARGO_TARGET_DIR"
           mkdir -p apps/desktop/dist
@@ -58,34 +58,14 @@ jobs:
           SCRIPT
           chmod +x "$RUNNER_TEMP/native-test"
 
-      - name: Recording suite
+      - name: Rust formatting
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: |
-          "$RUNNER_TEMP/native-test" tauminus-app \
-            recording::tests::only_the_recorded_launch_receives_durable_decisions_and_observed_tools recording::
+        run: cargo fmt --all --check
 
-      - name: Journal suite
+      - name: Saved-origin issue picker
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
-          "$RUNNER_TEMP/native-test" tauminus-agents \
-            journal::tests::a_stream_becomes_evidence_with_the_position_after_each_line journal::tests
-
-      - name: Sealed recording receiver
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: |
-          "$RUNNER_TEMP/native-test" tauminus-desktop \
-            ipc_tests::recording_playback::agent_timeline::only_the_attached_launch_and_current_journal_reach_the_sealed_recording
-
-      - name: Branch PR draft receiver
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: |
-          "$RUNNER_TEMP/native-test" tauminus-desktop ipc_tests::pull_request_text_tracks_only_committed_branch_changes
-
-      - name: Task row checkout receiver
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: |
-          "$RUNNER_TEMP/native-test" tauminus-desktop \
-            ipc_tests::task_worktrees::project_task_changes_read_the_selected_checkout_and_reject_its_replacement
+          "$RUNNER_TEMP/native-test" tauminus-app projects::tests::issue_picker_uses_the_saved_origin_and_excludes_pull_requests
 
       - name: Command registration
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -104,3 +84,55 @@ jobs:
           printf 'Bindings blob committed=%s regenerated=%s\n' "$committed" "$generated"
           git diff --exit-code -- "$file"
           test "$generated" = "$committed"
+
+      - name: Exercise the public issue picker receiver
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          # Add a test-only probe after the unmodified SHA's checks.
+          git diff --exit-code -- apps/desktop/src-tauri/src/ipc_tests.rs
+          mkdir "$RUNNER_TEMP/issue-probe"
+          cat > "$RUNNER_TEMP/issue-probe/gh" <<'PY'
+          #!/usr/bin/env python3
+          import json
+          import pathlib
+          import sys
+          expected = ["api", "--hostname", "github.com", "--jq",
+                      '[.[] | {number,title,pr:has("pull_request")}]',
+                      "repos/octo/notes/issues?state=open&per_page=50&page=2"]
+          if sys.argv[1:] != expected:
+              sys.exit("unexpected fixture GitHub CLI arguments")
+          with pathlib.Path(__file__).with_name("calls").open("a") as receipt:
+              print("issue query", file=receipt)
+          print(json.dumps([{"number": 9, "title": "rounded corners", "pr": False},
+                            {"number": 3, "title": "pull request", "pr": True}]))
+          PY
+          chmod +x "$RUNNER_TEMP/issue-probe/gh"
+          export PATH="$RUNNER_TEMP/issue-probe:$PATH"
+          export ISSUE_PICKER_RECEIPT="$RUNNER_TEMP/issue-probe/calls"
+          cat >> apps/desktop/src-tauri/src/ipc_tests.rs <<'RUST'
+
+          #[test]
+          fn public_issue_picker_refuses_a_moved_project_and_a_non_github_origin() {
+              let (app, scratch) = app("issue-picker-receiver");
+              let original = scratch.0.join("notes");
+              let replacement = scratch.0.join("replacement");
+              init_test_git(&original);
+              init_test_git(&replacement);
+              run_test_git(&original, &["remote", "add", "origin", "https://github.com/Octo/notes.git"]);
+              run_test_git(&replacement, &["remote", "add", "origin", "https://example.invalid/Octo/other.git"]);
+              let id = git_test_project(&app, &original);
+              let list = |path: &std::path::Path| {
+                  call(&app, "project_github_issues", json!({"id": id, "expectedPath": path, "page": 2}))
+              };
+              let accepted = list(&original).unwrap();
+              assert_eq!(accepted, json!([[["https://github.com/octo/notes/issues/9", "rounded corners"]], false]));
+              call(&app, "project_set_path", json!({"id": id, "path": replacement})).unwrap();
+              let stale = list(&original).unwrap_err();
+              assert!(stale["message"].as_str().unwrap().contains("project folder changed"), "{stale}");
+              let rejected = list(&replacement).unwrap_err();
+              assert!(rejected["message"].as_str().unwrap().contains("GitHub origin"), "{rejected}");
+              let receipt = std::env::var_os("ISSUE_PICKER_RECEIPT").unwrap();
+              assert_eq!(std::fs::read_to_string(receipt).unwrap(), "issue query\n");
+          }
+          RUST
+          "$RUNNER_TEMP/native-test" tauminus-desktop ipc_tests::public_issue_picker_refuses_a_moved_project_and_a_non_github_origin
