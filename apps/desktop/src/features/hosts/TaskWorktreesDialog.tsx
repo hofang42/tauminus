@@ -361,7 +361,7 @@ function TaskWorktreesForm({
           <code className="break-all">
             {setupPlan.path}-task-{setupPlan.name}
           </code>{" "}
-          on {hostLabel}.
+          on <code>{hostLabel}</code>.
         </p>
         {setupPlan.githubUrl && (
           <p>

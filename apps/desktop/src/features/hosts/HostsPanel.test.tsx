@@ -1456,7 +1456,7 @@ describe("HostsPanel", () => {
     await expect
       .element(first.getByText(JSON.stringify(commands[0]), { exact: true }))
       .toBeVisible();
-    await expect.element(first).toHaveTextContent(web.label);
+    await expect.element(first.getByText(web.label, { exact: true })).toBeVisible();
     await first.getByRole("button", { name: "Cancel" }).click();
     expect(create).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
@@ -1475,8 +1475,12 @@ describe("HostsPanel", () => {
       [api.id, api.path, "remote", ["saved-connection", commands], undefined, api.host],
     ]);
     await expect
-      .element(page.getByRole("dialog", { name: "Worktree created" }))
-      .toHaveTextContent("/srv/api-task-remote");
+      .element(
+        page
+          .getByRole("dialog", { name: "Worktree created" })
+          .getByText("/srv/api-task-remote", { exact: true }),
+      )
+      .toBeVisible();
   });
 
   it("lists two Linear pages for the selected project and creates only on confirmation", async () => {
