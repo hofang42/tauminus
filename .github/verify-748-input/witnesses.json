@@ -1,0 +1,48 @@
+{
+  "idle-empty-enter": {
+    "stop": {
+      "case": "idle-empty-enter",
+      "consumed": [
+        {
+          "id": "07ea40a28c073f5c4904e1b9365567ad",
+          "revision": 1
+        }
+      ],
+      "stops": "\"src/main.rs:L1\\n> line\\nnote after empty Enter\"\n",
+      "wire": "\u001b[200~src/main.rs:L1\n> line\nnote after empty Enter\u001b[201~"
+    },
+    "after": {
+      "case": "idle-empty-enter",
+      "consumed": [
+        {
+          "id": "c6e13a0733f579836c8ed60d15514717",
+          "revision": 1
+        }
+      ],
+      "wire": "\u001b[200~src/main.rs:L1\n> line\nnote after empty Enter\u001b[201~\u001b[200~src/main.rs:L1\n> line\nfresh note after multiline turn\u001b[201~"
+    }
+  },
+  "escaped-enter-ctrl-e": {
+    "stop": {
+      "case": "escaped-enter-ctrl-e",
+      "consumed": [
+        {
+          "id": "b7d97fee9016c04efc21f7e73e05eedb",
+          "revision": 1
+        }
+      ],
+      "stops": "\"first line\\nsrc/main.rs:L1\\n> line\\nnote pasted into unfinished promptsecond line\"\n",
+      "wire": "\u001b[200~src/main.rs:L1\n> line\nnote pasted into unfinished prompt\u001b[201~"
+    },
+    "after": {
+      "case": "escaped-enter-ctrl-e",
+      "consumed": [
+        {
+          "id": "84e37b3782181733afcb2934aac3bf0f",
+          "revision": 1
+        }
+      ],
+      "wire": "\u001b[200~src/main.rs:L1\n> line\nnote pasted into unfinished prompt\u001b[201~\u001b[200~src/main.rs:L1\n> line\nfresh note after multiline turn\u001b[201~"
+    }
+  }
+}
