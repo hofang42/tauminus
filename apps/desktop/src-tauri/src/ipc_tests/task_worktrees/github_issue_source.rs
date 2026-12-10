@@ -21,6 +21,26 @@ test "$6" = 'repos/octo/notes/issues?state=open&per_page=50&page=1'
 printf '%s\n' '[{"number":71,"title":"Issue title","pr":false},{"number":72,"title":"Pull request","pr":true}]'
 "#).unwrap();
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join("git"))
+            .find(|file| file.is_absolute() && file.is_file())
+            .unwrap();
+        let git = bin.path().join("git");
+        // Change the included URL after the native review read returns its old value.
+        std::fs::write(&git,r#"#!/bin/sh
+case " $* " in
+  *" remote get-url origin "*)
+    if test -f "$TAUMINUS_GITHUB_ISSUE_FIXTURE/arm"; then
+      "$TAUMINUS_FIXTURE_REAL_GIT" "$@" || exit $?
+      read -r included < "$TAUMINUS_GITHUB_ISSUE_FIXTURE/arm"
+      rm "$TAUMINUS_GITHUB_ISSUE_FIXTURE/arm" || exit 1
+      "$TAUMINUS_FIXTURE_REAL_GIT" config --file "$included" remote.origin.url 'https://github.com/other/notes'
+      exit $?
+    fi ;;
+esac
+exec "$TAUMINUS_FIXTURE_REAL_GIT" "$@"
+"#).unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o700)).unwrap();
         let path = std::env::join_paths(
             std::iter::once(bin.path().to_owned())
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -29,7 +49,8 @@ printf '%s\n' '[{"number":71,"title":"Issue title","pr":false},{"number":72,"tit
         let name = "ipc_tests::task_worktrees::github_issue_source::github_issue_selection_keeps_its_repository_and_checkout_through_creation";
         let output = Command::new(std::env::current_exe().unwrap())
             .args([name, "--exact", "--nocapture"])
-            .env(FIXTURE, "1")
+            .env(FIXTURE, bin.path())
+            .env("TAUMINUS_FIXTURE_REAL_GIT", real_git)
             .env("PATH", path)
             .output()
             .unwrap();
@@ -70,6 +91,36 @@ fn exercise_creation(configured: bool, run_setup: bool) {
         }
     };
     configure(root);
+    // A valid, heavily tracked repository and a relative include with an absolute source.
+    let config = root.join(".git/config");
+    let mut data = std::fs::read(&config).unwrap();
+    for i in 0..1200 {
+        use std::io::Write as _;
+        writeln!(
+            data,
+            "[branch \"tracking-{i}\"]\n remote = origin\n merge = refs/heads/tracking-{i}"
+        )
+        .unwrap();
+    }
+    std::fs::write(&config, &data).unwrap();
+    assert!(data.len() > 65536);
+    let included = root.join(".git/issue-source.inc");
+    run_test_git(root, &["config", "--local", "--unset", "remote.origin.url"]);
+    run_test_git(
+        root,
+        &[
+            "config",
+            "--file",
+            included.to_str().unwrap(),
+            "remote.origin.url",
+            remote,
+        ],
+    );
+    run_test_git(
+        root,
+        &["config", "--local", "include.path", "issue-source.inc"],
+    );
+
     init_test_git(&replacement);
     run_test_git(
         &replacement,
@@ -150,22 +201,37 @@ fn exercise_creation(configured: bool, run_setup: bool) {
     );
     untouched([root, &original]);
     restore();
-    run_test_git(
-        root,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "https://github.com/other/notes",
-        ],
-    );
+    let write_origin = |url: &str| {
+        run_test_git(
+            root,
+            &[
+                "config",
+                "--file",
+                included.to_str().unwrap(),
+                "remote.origin.url",
+                url,
+            ],
+        )
+    };
+    write_origin("https://github.com/other/notes");
     assert!(review().is_err());
+    assert!(create(&reviewed).is_err());
+    untouched([root, &replacement]);
+    write_origin(remote);
+    let approved = review().unwrap();
+    let arm = std::path::PathBuf::from(std::env::var_os("TAUMINUS_GITHUB_ISSUE_FIXTURE").unwrap())
+        .join("arm");
+    std::fs::write(&arm, format!("{}\n", included.display())).unwrap();
     assert!(
-        create(&reviewed).is_err(),
-        "different origin in the original checkout"
+        create(&approved).is_err(),
+        "included origin changed after the last review read"
+    );
+    assert!(
+        !arm.exists(),
+        "the real Git receiver saw the scheduled config edit"
     );
     untouched([root, &replacement]);
-    run_test_git(root, &["remote", "set-url", "origin", remote]);
+    write_origin(remote);
     let tree = create(&review().unwrap()).unwrap();
     assert_eq!(tree["path"], json!(created));
     assert_eq!(
