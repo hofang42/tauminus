@@ -344,7 +344,7 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
         #[cfg(target_os = "linux")]
         {
             let (identity, commands) = projects
-                .worktree_setup(project, folder)
+                .worktree_setup(project, folder, None)
                 .await
                 .map_err(launch_error)?;
             let commands = commands
