@@ -1,5 +1,6 @@
 name: Verify Raw input for PR 748
 on:
+  workflow_dispatch:
   push:
     branches: [verify/748-input-4d708e31]
 permissions:
