@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Verify managed operator settings
+on:
+  push:
+    branches: [verify/766-managed-settings-c63f33f448ce]
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: '1'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c63f33f448ceabbfbec1fe7b766450d9cf14ccdd
+          persist-credentials: false
+      - name: Prepare native fixtures
+        run: |
+          test "$(git rev-parse HEAD)" = 'c63f33f448ceabbfbec1fe7b766450d9cf14ccdd'
+          mkdir -p apps/desktop/dist
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev xvfb xauth
+          rustup show active-toolchain || rustup toolchain install
+          cargo fmt --all -- --check
+      - name: Run native managed receiver and settings tests
+        run: |
+          xvfb-run -a cargo test --locked -j1 -p tauminus-desktop --lib cloud::managed::tests:: -- --test-threads=1
+      - name: Export and compare bindings
+        run: |
+          xvfb-run -a cargo test --locked -j1 -p tauminus-desktop --lib export_typescript_bindings -- --test-threads=1
+          git diff --exit-code -- apps/desktop/src/ipc/bindings.ts
