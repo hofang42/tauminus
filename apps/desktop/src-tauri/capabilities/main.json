@@ -96,6 +96,7 @@
     "allow-agent-set-host-mode",
     "allow-agent-set-session-mode",
     "allow-agent-open-plain",
+    "allow-agent-revoke-orchestration",
     "allow-agent-list",
     "allow-agent-cancel",
     "allow-agent-answer",

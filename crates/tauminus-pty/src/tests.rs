@@ -618,3 +618,78 @@ fn full_native_pty_refuses_guarded_keys_before_drain_and_preserves_manual_input(
     drop(sender);
     worker.join().unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn orchestration_peer_client() {
+    use std::io::Read;
+    let Some(path) = std::env::var_os("TAUMINUS_TEST_PARENT_PEER") else {
+        return;
+    };
+    let mut socket = std::os::unix::net::UnixStream::connect(path).unwrap();
+    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+    socket.read_exact(&mut [0u8]).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn orchestration_authenticates_only_the_live_pty_session_that_connected() {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::io::Write;
+    use std::os::fd::AsFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("parent.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let open = || {
+        let child = LocalShell {
+            program: Some(
+                std::env::current_exe()
+                    .unwrap()
+                    .into_os_string()
+                    .into_string()
+                    .unwrap(),
+            ),
+            args: vec![
+                "--exact".into(),
+                "tests::orchestration_peer_client".into(),
+                "--nocapture".into(),
+            ],
+            cwd: None,
+            env: vec![(
+                "TAUMINUS_TEST_PARENT_PEER".into(),
+                path.to_str().unwrap().into(),
+            )],
+        };
+        let stream = NativePtyLauncher
+            .launch(&child, TerminalSize::new(80, 24).unwrap())
+            .unwrap();
+        let mut fds = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
+        assert_eq!(
+            poll(&mut fds, PollTimeout::try_from(TIMEOUT).unwrap()).unwrap(),
+            1
+        );
+        let (socket, _) = listener.accept().unwrap();
+        (stream, socket)
+    };
+    let (mut first, mut first_peer) = open();
+    let (mut second, mut second_peer) = open();
+    let identity = first.terminator.local_run_peer().unwrap();
+    assert!(identity.owns(&first_peer));
+    assert!(!identity.owns(&second_peer));
+    let _outside = UnixStream::connect(&path).unwrap();
+    let (outside, _) = listener.accept().unwrap();
+    assert!(!identity.owns(&outside));
+    first_peer.write_all(b"x").unwrap();
+    assert_eq!(collect_until_exit(&mut first.events).await.1, Some(0));
+    assert!(!identity.owns(&first_peer));
+    assert!(
+        second
+            .terminator
+            .local_run_peer()
+            .unwrap()
+            .owns(&second_peer)
+    );
+    second_peer.write_all(b"x").unwrap();
+    assert_eq!(collect_until_exit(&mut second.events).await.1, Some(0));
+}

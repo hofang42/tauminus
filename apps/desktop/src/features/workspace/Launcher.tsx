@@ -278,7 +278,7 @@ export function Launcher({
     };
   }, [hostId, shell]);
 
-  const launch = async (group: string) => {
+  const launch = async (group: string, orchestration = false) => {
     const store = shell.inventory;
     const current = shell.tabs.launchPlace(target);
     if (current.hostId !== hostId || current.unavailable) return;
@@ -312,11 +312,12 @@ export function Launcher({
         folder: taskCheckout?.path ?? current.path ?? null,
         ...(taskCheckout && { taskCheckout }),
         cli: cliId(group),
+        ...(orchestration ? { orchestration: true } : {}),
         executable: executable ?? null,
         args,
       };
       const defaultRuntime = settings?.find((item) => item.id === "agents.defaultRuntime")?.value;
-      if (shell.tabs.agentRuntime(hostId, defaultRuntime?.text) === "plain") {
+      if (orchestration || shell.tabs.agentRuntime(hostId, defaultRuntime?.text) === "plain") {
         shell.tabs.openPlainAgent(
           request,
           group === "custom"
@@ -463,6 +464,25 @@ export function Launcher({
           (group) => void launch(group),
         )
       : [{ label: "Coding agent", icon: <AgentMark />, reason: NO_AGENTS }]),
+    ...(!taskCheckout &&
+    hostId === null &&
+    target.kind === "project" &&
+    target.project.id !== HOME_PROJECT &&
+    shell.localOs === "Linux" &&
+    !screen &&
+    inventory?.host === hostId &&
+    inventory.value.probes.some((probe) => probe.group === "codex" && probe.status === "found")
+      ? [
+          {
+            label: "Start Codex with orchestration",
+            hint: "Allow this run to start supervised workers in this project",
+            icon: <AgentMark />,
+            ...(place.unavailable
+              ? { reason: place.unavailable }
+              : { run: () => void launch("codex", true) }),
+          },
+        ]
+      : []),
     ...(!guarded && customExecutable
       ? [
           {

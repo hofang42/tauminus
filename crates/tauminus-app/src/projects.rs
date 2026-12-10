@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod worktrees;
-pub use worktrees::{TaskCheckout, TaskWorktree, TaskWorktreeError};
+pub use worktrees::{TaskCheckout, TaskRunAuthority, TaskWorktree, TaskWorktreeError};
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
@@ -798,6 +798,14 @@ impl Projects {
             Ok(line) => ForgeLookup::Found(line.as_deref().and_then(Forge::of_remote)),
             Err(_) => ForgeLookup::Unreachable,
         })
+    }
+
+    /// Fence project-list writers across the launch of an explicitly scoped foreground agent.
+    pub(crate) async fn hold_run_project(
+        &self,
+        id: &ProjectId,
+    ) -> Result<(crate::ports::StoreLock, Option<Project>), StoreError> {
+        self.store.hold_project(id).await
     }
 
     /// Reads the current stored project without probing its folder.

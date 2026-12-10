@@ -122,6 +122,13 @@ function defaultCapabilities(family?: HostFamilyView): AgentCapabilitiesView[] {
 }
 
 export class FakeAgents implements AgentsClient {
+  async revokeOrchestration(stream: number): Promise<boolean> {
+    const current = this.rows().find((row) => row.orchestrationStream === stream);
+    if (!current) return false;
+    this.report(current.key, { orchestrationStream: null });
+    return true;
+  }
+
   hookEntries(): ReturnType<AgentsClient["hookEntries"]> {
     return Promise.resolve([]);
   }

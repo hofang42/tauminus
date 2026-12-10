@@ -105,6 +105,7 @@ const COMMANDS: &[&str] = &[
     "agent_set_host_mode",
     "agent_set_session_mode",
     "agent_open_plain",
+    "agent_revoke_orchestration",
     "agent_list",
     "agent_cancel",
     "agent_answer",

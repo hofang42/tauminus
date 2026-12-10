@@ -144,7 +144,7 @@ impl Projects {
         if declared.identity != origin {
             return Err(TaskWorktreeError::ProjectChanged);
         }
-        self.create_task_worktree_checked(id, expected_path, name, linear, &declared.pins)
+        self.create_task_worktree_checked(id, expected_path, name, linear, &declared.pins, None)
             .await
     }
 
@@ -173,12 +173,45 @@ impl Projects {
             return Err(TaskWorktreeError::SetupChanged);
         }
         let tree = self
-            .create_task_worktree_checked(id, expected_path, name, linear, &declared.pins)
+            .create_task_worktree_checked(id, expected_path, name, linear, &declared.pins, None)
             .await?;
         let result = self
-            .setup_new_checkout(id, expected_path, &tree, &declared)
+            .setup_new_checkout(id, expected_path, &tree, &declared, None)
             .await;
         Ok((tree, result))
+    }
+
+    /// Create a distinct checkout from the same declaration that was authorized when the run
+    /// opened. An updated declaration requires a new opt-in. A failed setup preserves its checkout.
+    pub async fn create_for_run(
+        &self,
+        id: &ProjectId,
+        expected_path: &str,
+        name: &str,
+        approved: &(String, Vec<Vec<String>>),
+        authority: std::sync::Arc<dyn super::TaskRunAuthority>,
+    ) -> Result<(TaskWorktree, Result<(), String>), TaskWorktreeError> {
+        let declared = self.setup_declaration(id, expected_path).await?;
+        if declared.invalid || declared.identity != approved.0 || declared.commands != approved.1 {
+            return Err(TaskWorktreeError::SetupChanged);
+        }
+        let tree = self
+            .create_task_worktree_checked(
+                id,
+                expected_path,
+                name,
+                None,
+                &declared.pins,
+                Some(std::sync::Arc::clone(&authority)),
+            )
+            .await?;
+        let setup = if declared.commands.is_empty() {
+            Ok(())
+        } else {
+            self.setup_new_checkout(id, expected_path, &tree, &declared, Some(authority))
+                .await
+        };
+        Ok((tree, setup))
     }
 
     async fn setup_new_checkout(
@@ -187,6 +220,7 @@ impl Projects {
         expected_path: &str,
         tree: &TaskWorktree,
         declared: &SetupDeclaration,
+        authority: Option<std::sync::Arc<dyn super::TaskRunAuthority>>,
     ) -> Result<(), String> {
         let selected = tree
             .identity
@@ -221,11 +255,12 @@ impl Projects {
         {
             return Err(TaskWorktreeError::SetupChanged.to_string());
         }
-        drop(checkout._project_guard);
+        drop(checkout.project_guard);
         for (i, argv) in declared.commands.iter().enumerate() {
             let store = std::sync::Arc::clone(&self.store);
             let id = id.clone();
             let root = root.clone();
+            let authority = authority.clone();
             let dispatch: crate::ports::LocalSetupDispatch = Box::new(move || {
                 Box::pin(async move {
                     let (guard, saved) = store
@@ -236,6 +271,9 @@ impl Projects {
                         return Err(crate::ports::ExecError::ScopeChanged(
                             TaskWorktreeError::ProjectChanged.to_string(),
                         ));
+                    }
+                    if let Some(authority) = authority {
+                        authority.check()?;
                     }
                     Ok(guard)
                 })

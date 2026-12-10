@@ -12,7 +12,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-tokio = { workspace = true, features = ["io-util", "process", "rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "time"] }
 zeroize.workspace = true
 
 [dev-dependencies]

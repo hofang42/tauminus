@@ -358,7 +358,7 @@ export const commands = {
 	 *  session opens without agent forwarding and gets no password fill or
 	 *  vault secret (27-R8).
 	 */
-	agentStart: (request: AgentStartView) => typedError<AgentKeyView, CommandError>(__TAURI_INVOKE("agent_start", { request })),
+	agentStart: (request: AgentStartView_Deserialize) => typedError<AgentKeyView, CommandError>(__TAURI_INVOKE("agent_start", { request })),
 	/**
 	 *  Reads the local launch default, reporting unreadable settings. Saved hosts
 	 *  always use supervised mode.
@@ -376,7 +376,9 @@ export const commands = {
 	 *  Opens a foreground agent on its own PTY. Its process belongs to this
 	 *  stream; no detached terminal or persistent runtime identity is created.
 	 */
-	agentOpenPlain: (request: AgentStartView, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<PlainAgentOpened, CommandError>(__TAURI_INVOKE("agent_open_plain", { request, size, onOutput, onExit })),
+	agentOpenPlain: (request: AgentStartView_Deserialize, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<PlainAgentOpened, CommandError>(__TAURI_INVOKE("agent_open_plain", { request, size, onOutput, onExit })),
+	/**  Revoke the grant of this exact non-reused foreground stream, if it is still current. */
+	agentRevokeOrchestration: (session: SessionHandle) => __TAURI_INVOKE<boolean>("agent_revoke_orchestration", { session }),
 	/**
 	 *  Streams the Agents list of every host: every row, then each change.
 	 *  A lost link marks rows stale and never removes one.
@@ -1297,6 +1299,7 @@ export type AgentRowView_Deserialize = {
 	/**  When the host last confirmed the status, including a repeated report. */
 	confirmedMs: number | null,
 	attached: boolean,
+	orchestrationStream?: SessionHandle | null,
 	/**  A Completed or Failed result this device has not shown. */
 	unseen: boolean,
 	/**  Present for a result the phone has not shown. */
@@ -1354,6 +1357,7 @@ export type AgentRowView_Serialize = {
 	/**  When the host last confirmed the status, including a repeated report. */
 	confirmedMs: number | null,
 	attached: boolean,
+	orchestrationStream?: SessionHandle | null,
 	/**  A Completed or Failed result this device has not shown. */
 	unseen: boolean,
 	/**  Present for a result the phone has not shown. */
@@ -1377,7 +1381,10 @@ export type AgentRowView_Serialize = {
 };
 
 /**  What to start. */
-export type AgentStartView = {
+export type AgentStartView = AgentStartView_Serialize | AgentStartView_Deserialize;
+
+/**  What to start. */
+export type AgentStartView_Deserialize = {
 	taskCheckout?: TaskCheckoutSelection | null,
 	/**  The saved host; `null` for this computer. */
 	hostId: string | null,
@@ -1386,6 +1393,24 @@ export type AgentStartView = {
 	args: string[],
 	projectId: string | null,
 	folder: string | null,
+	/**  Explicit opt-in for this newly opened foreground run. */
+	orchestration?: boolean | null,
+	/**  The executable of a custom command. */
+	executable: string | null,
+};
+
+/**  What to start. */
+export type AgentStartView_Serialize = {
+	taskCheckout?: TaskCheckoutSelection | null,
+	/**  The saved host; `null` for this computer. */
+	hostId: string | null,
+	/**  `claude-code`, `codex`, `opencode`, `gemini-cli` or `custom`. */
+	cli: string,
+	args: string[],
+	projectId: string | null,
+	folder: string | null,
+	/**  Explicit opt-in for this newly opened foreground run. */
+	orchestration?: boolean | null,
 	/**  The executable of a custom command. */
 	executable: string | null,
 };

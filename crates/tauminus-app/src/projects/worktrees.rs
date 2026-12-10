@@ -27,9 +27,15 @@ pub struct TaskWorktree {
     pub identity: Option<String>,
 }
 
+/// Native authority captured for one worker request. Called again by the local executor after
+/// taking its dispatch slot, before it starts Git or an approved setup command.
+pub trait TaskRunAuthority: Send + Sync + 'static {
+    fn check(&self) -> Result<(), ExecError>;
+}
+
 /// A read-only Git view scoped to one verified, registered local checkout.
 pub struct TaskCheckout {
-    _project_guard: crate::ports::StoreLock,
+    project_guard: crate::ports::StoreLock,
     bound: Arc<dyn BoundHostExec>,
     identity: String,
     git: GitChanges,
@@ -325,7 +331,7 @@ impl Projects {
         name: &str,
         linear_project: Option<&str>,
     ) -> Result<TaskWorktree, TaskWorktreeError> {
-        self.create_task_worktree_checked(id, expected_path, name, linear_project, &[])
+        self.create_task_worktree_checked(id, expected_path, name, linear_project, &[], None)
             .await
     }
 
@@ -336,6 +342,7 @@ impl Projects {
         name: &str,
         linear_project: Option<&str>,
         origin: &[PathPin],
+        authority: Option<Arc<dyn TaskRunAuthority>>,
     ) -> Result<TaskWorktree, TaskWorktreeError> {
         if !task_name(name) {
             return Err(TaskWorktreeError::Name);
@@ -354,11 +361,12 @@ impl Projects {
             linear_project,
             origin,
             bound.as_ref(),
+            authority,
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "Git admission binds the selected project, host, repository, issue and caller")]
     async fn add_task_checkout(
         &self,
         id: &ProjectId,
@@ -368,6 +376,7 @@ impl Projects {
         linear_project: Option<&str>,
         origin: &[PathPin],
         bound: &dyn BoundHostExec,
+        authority: Option<Arc<dyn TaskRunAuthority>>,
     ) -> Result<TaskWorktree, TaskWorktreeError> {
         let path = location(root, name).ok_or(TaskWorktreeError::Repository)?;
         let branch = format!("task/{name}");
@@ -411,14 +420,19 @@ impl Projects {
         request.dispatch_pins.push(PathPin::Absent {
             path: path.as_str().to_owned(),
         });
-        let output = bound
-            .run(request)
-            .await
-            .map_err(|source| TaskWorktreeError::Interrupted {
-                branch: branch.clone(),
-                path: path.as_str().to_owned(),
-                source,
-            })?;
+        let result = if let Some(authority) = authority {
+            let (directory, dispatch) = prepare_parent_git(&mut request, root, origin, authority)?;
+            bound
+                .run_local_setup(request, root.to_string(), directory, dispatch)
+                .await
+        } else {
+            bound.run(request).await
+        };
+        let output = result.map_err(|source| TaskWorktreeError::Interrupted {
+            branch: branch.clone(),
+            path: path.as_str().to_owned(),
+            source,
+        })?;
         if let Some(source) = output.post_pin_error {
             return Err(TaskWorktreeError::Interrupted {
                 branch,
@@ -515,7 +529,7 @@ impl Projects {
         if identity != reviewed {
             return Err(TaskWorktreeError::ProjectChanged);
         }
-        self.add_task_checkout(id, host, &root, name, None, &pins, bound.as_ref())
+        self.add_task_checkout(id, host, &root, name, None, &pins, bound.as_ref(), None)
             .await
     }
 
@@ -740,7 +754,7 @@ impl Projects {
         }
         pins.push(file_pin(&head, &file));
         Ok(TaskCheckout {
-            _project_guard: guard,
+            project_guard: guard,
             bound,
             identity: identity.to_owned(),
             git: GitChanges::new(Arc::clone(&self.exec)),
@@ -984,6 +998,36 @@ async fn checkout_identity(bound: &dyn BoundHostExec, checkout: &HostPath) -> Op
     let link = git_path(checkout, ".git").ok()?;
     let file = inspect_git_file(bound, &link).await.ok()?;
     Some(selection_identity(directory, &file))
+}
+
+fn prepare_parent_git(
+    request: &mut crate::ports::ExecRequest,
+    root: &HostPath,
+    origin: &[PathPin],
+    authority: Arc<dyn TaskRunAuthority>,
+) -> Result<(DirIdentity, crate::ports::LocalSetupDispatch), TaskWorktreeError> {
+    let directory = origin
+        .iter()
+        .find_map(|pin| match pin {
+            PathPin::Dir { path, id } if path == root.as_str() => Some(*id),
+            _ => None,
+        })
+        .ok_or(TaskWorktreeError::ProjectChanged)?;
+    // The native adapter pins cwd through spawn. A subsequent pathname-based -C
+    // would reopen the folder and lose that protection.
+    let index = request
+        .argv
+        .iter()
+        .position(|word| word == "-C")
+        .ok_or(TaskWorktreeError::ProjectChanged)?;
+    request.argv.drain(index..index + 2);
+    let dispatch: crate::ports::LocalSetupDispatch = Box::new(move || {
+        Box::pin(async move {
+            authority.check()?;
+            Ok(Box::new(()) as crate::ports::StoreLock)
+        })
+    });
+    Ok((directory, dispatch))
 }
 
 fn selection_identity(directory: DirIdentity, link: &PinnedFile) -> String {

@@ -518,6 +518,18 @@ pub enum TerminalEvent {
 /// on the process or channel directly, and both methods must be idempotent and
 /// safe to call after the stream has ended.
 pub trait Terminator: Send + Sync + 'static {
+    /// Identity of the local Linux PTY that started this run.
+    #[cfg(target_os = "linux")]
+    fn local_run_peer(&self) -> Option<Arc<dyn LocalRunPeer>> {
+        None
+    }
+
+    /// Confirms that the original local process was reaped, independently of sink closure.
+    #[cfg(target_os = "linux")]
+    fn reaped(&self) -> Option<watch::Receiver<bool>> {
+        None
+    }
+
     /// Asks the remote side to end, as closing a terminal window does.
     fn terminate(&self);
 
@@ -525,6 +537,12 @@ pub trait Terminator: Send + Sync + 'static {
     fn kill(&self) {
         self.terminate();
     }
+}
+
+/// Verifies a connected Unix worker-command socket against the native launch.
+#[cfg(target_os = "linux")]
+pub trait LocalRunPeer: Send + Sync + 'static {
+    fn owns(&self, socket: &std::os::unix::net::UnixStream) -> bool;
 }
 
 /// One interactive byte stream: a local shell on a PTY, or a shell channel on

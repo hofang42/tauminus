@@ -41,14 +41,14 @@ impl ProcessGuard {
 pub(crate) fn wait_for_exit(
     mut child: Box<dyn Child + Send + Sync>,
     guard: &ProcessGuard,
-) -> Option<u32> {
+) -> (Option<u32>, bool) {
     let status = reap(&mut child, guard);
     match status {
-        Ok(status) if status.signal().is_none() => Some(status.exit_code()),
-        Ok(_) => None,
+        Ok(status) if status.signal().is_none() => (Some(status.exit_code()), true),
+        Ok(_) => (None, true),
         Err(e) => {
             warn!(error = %e, "failed to collect shell exit status");
-            None
+            (None, false)
         }
     }
 }

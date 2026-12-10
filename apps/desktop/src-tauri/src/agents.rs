@@ -171,6 +171,10 @@ pub(crate) fn agent_capabilities(family: Option<HostFamilyView>) -> Vec<AgentCap
 /// access on a host (spec 27-R2, ADR 0038). A webview cannot answer this.
 pub(crate) trait FullAccessConsent: Send + Sync + 'static {
     fn approve(&self, host_label: String) -> BoxFuture<'_, bool>;
+    #[cfg(target_os = "linux")]
+    fn approve_setup(&self, _folder: String, _commands: Vec<Vec<String>>) -> BoxFuture<'_, bool> {
+        Box::pin(async { false })
+    }
 }
 
 /// Fail-closed consent used when no dialog implementation is attached.
@@ -186,6 +190,20 @@ impl FullAccessConsent for DenyFullAccessConsent {
 pub(crate) struct DialogFullAccessConsent<R: tauri::Runtime>(pub(crate) tauri::AppHandle<R>);
 
 impl<R: tauri::Runtime> FullAccessConsent for DialogFullAccessConsent<R> {
+    #[cfg(target_os = "linux")]
+    fn approve_setup(&self, folder: String, commands: Vec<Vec<String>>) -> BoxFuture<'_, bool> {
+        let app = self.0.clone();
+        Box::pin(async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+                let commands = commands.iter().map(|argv| serde_json::to_string(argv).unwrap_or_default()).collect::<Vec<_>>().join("\n");
+                app.dialog().message(format!("Allow this run to execute the following setup commands in new worker checkouts of {folder:?}?\n\n{commands}"))
+                    .title("Allow project setup for this run")
+                    .buttons(MessageDialogButtons::OkCancelCustom("Allow setup".into(), "Cancel".into())).blocking_show()
+            }).await.unwrap_or(false)
+        })
+    }
+
     fn approve(&self, host_label: String) -> BoxFuture<'_, bool> {
         let app = self.0.clone();
         Box::pin(async move {
@@ -211,6 +229,8 @@ impl<R: tauri::Runtime> FullAccessConsent for DialogFullAccessConsent<R> {
 
 /// The agent sessions of every host, and the subscriptions to their list.
 pub(crate) struct AgentsState {
+    /// Saved projects available for authorizing a new foreground orchestration run.
+    pub(crate) projects: Option<Arc<tauminus_app::Projects>>,
     launch_guard: Option<Arc<LaunchGuard>>,
     pub(crate) sessions: Arc<AgentSessions>,
     /// Native confirmation dialog for enabling full access on a host.
@@ -485,6 +505,7 @@ impl AgentsState {
         launch_guard: Option<Arc<LaunchGuard>>,
     ) -> Self {
         Self {
+            projects: None,
             launch_guard,
             sessions,
             consent: Arc::new(DenyFullAccessConsent),
@@ -496,6 +517,11 @@ impl AgentsState {
             feeds: Arc::default(),
             relinking: LinkTasks::default(),
         }
+    }
+
+    pub(crate) fn with_projects(mut self, projects: Option<Arc<tauminus_app::Projects>>) -> Self {
+        self.projects = projects;
+        self
     }
 
     pub(crate) fn with_consent(mut self, consent: Arc<dyn FullAccessConsent>) -> Self {
@@ -1582,6 +1608,8 @@ pub(crate) struct AgentRowView {
     /// When the host last confirmed the status, including a repeated report.
     pub(crate) confirmed_ms: f64,
     pub(crate) attached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) orchestration_stream: Option<SessionHandle>,
     /// A Completed or Failed result this device has not shown.
     pub(crate) unseen: bool,
     /// Present for a result the phone has not shown.
@@ -1658,6 +1686,9 @@ impl From<&AgentRow> for AgentRowView {
             changed_ms,
             confirmed_ms,
             attached: row.attached.is_some(),
+            orchestration_stream: row
+                .orchestration_stream
+                .and_then(|s| SessionHandle::try_from(s).ok()),
             unseen: row.unseen,
             phone_unseen: row.phone_unseen.then_some(true),
             cancel_report: row.cancel_report,
@@ -1745,6 +1776,9 @@ pub(crate) struct AgentStartView {
     pub(crate) args: Vec<String>,
     pub(crate) project_id: Option<String>,
     pub(crate) folder: Option<String>,
+    /// Explicit opt-in for this newly opened foreground run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) orchestration: Option<bool>,
     /// The executable of a custom command.
     pub(crate) executable: Option<String>,
 }
@@ -1754,6 +1788,11 @@ impl TryFrom<AgentStartView> for StartRequest {
 
     fn try_from(view: AgentStartView) -> Result<Self, CommandError> {
         let invalid = |what: String| CommandError::new(ErrorCode::InvalidArgument, what);
+        if view.orchestration == Some(true) {
+            return Err(invalid(
+                "Orchestration requires a foreground launch.".into(),
+            ));
+        }
         Ok(Self {
             host: host_ref(view.host_id.as_deref())?,
             cli: AgentCli::from_id(&view.cli)
