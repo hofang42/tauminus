@@ -116,10 +116,32 @@ fn exercise_creation(configured: bool, run_setup: bool) {
             remote,
         ],
     );
+    let current_branch = run_test_git(root, &["symbolic-ref", "--short", "HEAD"]);
+    let include_key = if configured {
+        format!(
+            "includeIf.onbranch:{}.path",
+            std::str::from_utf8(&current_branch).unwrap().trim()
+        )
+    } else {
+        "include.path".to_owned()
+    };
     run_test_git(
         root,
-        &["config", "--local", "include.path", "issue-source.inc"],
+        &[
+            "config",
+            "--local",
+            "--add",
+            &include_key,
+            "issue-source.inc",
+        ],
     );
+    std::fs::write(root.join(".git/empty.inc"), []).unwrap();
+    for target in ["empty.inc", "missing.inc"] {
+        run_test_git(
+            root,
+            &["config", "--local", "--add", "include.path", target],
+        );
+    }
 
     init_test_git(&replacement);
     run_test_git(

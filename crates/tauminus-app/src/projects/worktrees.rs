@@ -1063,10 +1063,46 @@ async fn github_issue_source(
     pins: &mut Vec<PathPin>,
 ) -> Result<(String, String), TaskWorktreeError> {
     let metadata = worktree_repository(bound, root, pins, None).await?;
-    // Git resolves include/includeIf, worktree and user config, and URL rewrites.
-    // Ask it for the files involved without reading URL values into a second output.
+    let structural_pins = pins.len();
+    let paths = github_config_paths(bound, root, &metadata.git_dir, pins).await?;
+    let mut sources = paths.clone();
+    sources.insert(git_path(&metadata.common_dir, "config")?.to_string());
+    for path in sources {
+        pins.push(
+            bound
+                .git_config_pin(&path)
+                .await
+                .map_err(TaskWorktreeError::Execution)?,
+        );
+    }
+    // Recheck both emitting files and resolved include targets. The effective-URL read
+    // then checks the captured file contents on both sides of its native Git process.
+    if github_config_paths(bound, root, &metadata.git_dir, &pins[..structural_pins]).await? != paths
+    {
+        return Err(TaskWorktreeError::ProjectChanged);
+    }
+    let origin = pinned_read(bound, root, &["remote", "get-url", "origin"], 8192, pins)
+        .await
+        .map_err(|_| TaskWorktreeError::GithubOrigin)?;
+    let repo = std::str::from_utf8(&origin.stdout)
+        .ok()
+        .and_then(|line| {
+            tauminus_domain::forge::github_repository(line.trim_end_matches(['\n', '\r']))
+        })
+        .ok_or(TaskWorktreeError::GithubOrigin)?;
+    let source = format!("github:{repo}:{identity}");
+    Ok((repo, source))
+}
+
+/// Ask Git which files can supply or rewrite the URL, including empty or absent include targets.
+async fn github_config_paths(
+    bound: &dyn BoundHostExec,
+    root: &HostPath,
+    git_dir: &HostPath,
+    pins: &[PathPin],
+) -> Result<std::collections::BTreeSet<String>, TaskWorktreeError> {
     let mut paths = std::collections::BTreeSet::new();
-    paths.insert(git_path(&metadata.common_dir, "config")?.to_string());
+
     let args = [
         "config",
         "--includes",
@@ -1109,9 +1145,9 @@ async fn github_issue_source(
                 .to_owned(),
         );
     }
-    // Also pin the target of an active include which is empty or absent today:
+    // Git reports conditional declarations even when inactive. Guard each declared target:
     // writing its first rewrite rule could otherwise change the effective URL.
-    let includes = crate::project_git::request(
+    let mut includes = crate::project_git::request(
         root,
         &[
             "config",
@@ -1125,8 +1161,7 @@ async fn github_issue_source(
         256 * 1024,
         Duration::from_secs(15),
     );
-    let mut includes = includes;
-    includes.pins.clone_from(pins);
+    includes.pins = pins.to_vec();
     let listed = bound
         .run(includes)
         .await
@@ -1146,10 +1181,13 @@ async fn github_issue_source(
             .split(|&b| b == 0);
         while let Some(origin) = fields.next() {
             let entry = fields.next().ok_or(TaskWorktreeError::GithubOrigin)?;
-            let (_, target) = std::str::from_utf8(entry)
+            let (key, target) = std::str::from_utf8(entry)
                 .ok()
                 .and_then(|s| s.split_once('\n'))
                 .ok_or(TaskWorktreeError::GithubOrigin)?;
+            if key.starts_with("includeif.onbranch:") {
+                paths.insert(git_path(git_dir, "HEAD")?.to_string());
+            }
             let origin = origin
                 .strip_prefix(b"file:")
                 .and_then(|path| std::str::from_utf8(path).ok())
@@ -1167,33 +1205,7 @@ async fn github_issue_source(
             );
         }
     }
-    for path in paths {
-        let pin = bound
-            .git_config_pin(&path)
-            .await
-            .map_err(TaskWorktreeError::Execution)?;
-        pins.push(pin);
-    }
-    // Read the same provenance under the captured pins so an include cannot
-    // switch between discovering its path and fingerprinting its contents.
-    if pinned_read(bound, root, &args, 256 * 1024, pins)
-        .await?
-        .stdout
-        != config.stdout
-    {
-        return Err(TaskWorktreeError::ProjectChanged);
-    }
-    let origin = pinned_read(bound, root, &["remote", "get-url", "origin"], 8192, pins)
-        .await
-        .map_err(|_| TaskWorktreeError::GithubOrigin)?;
-    let repo = std::str::from_utf8(&origin.stdout)
-        .ok()
-        .and_then(|line| {
-            tauminus_domain::forge::github_repository(line.trim_end_matches(['\n', '\r']))
-        })
-        .ok_or(TaskWorktreeError::GithubOrigin)?;
-    let source = format!("github:{repo}:{identity}");
-    Ok((repo, source))
+    Ok(paths)
 }
 
 async fn directory_identity(
