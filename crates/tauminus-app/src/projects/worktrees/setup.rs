@@ -191,7 +191,7 @@ impl Projects {
         approved: &(String, Vec<Vec<String>>),
         authority: std::sync::Arc<dyn super::TaskRunAuthority>,
     ) -> Result<(TaskWorktree, Result<(), String>), TaskWorktreeError> {
-        let declared = self.setup_declaration(id, expected_path).await?;
+        let declared = self.setup_declaration(id, expected_path, None).await?;
         if declared.invalid || declared.identity != approved.0 || declared.commands != approved.1 {
             return Err(TaskWorktreeError::SetupChanged);
         }
