@@ -16,11 +16,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: c4074c83c2d42c2acb541d016fc7fa65dfc47fb0
+          ref: 2c809ab952efe133453ecc7852fc5e20ca439846
           persist-credentials: false
       - name: Install OpenSSH and Linux desktop dependencies
         run: |
-          test "$(git rev-parse HEAD)" = 'c4074c83c2d42c2acb541d016fc7fa65dfc47fb0'
+          test "$(git rev-parse HEAD)" = '2c809ab952efe133453ecc7852fc5e20ca439846'
           sudo apt-get update
           sudo apt-get install -y tmux openssh-server libwebkit2gtk-4.1-dev libxdo-dev libudev-dev libssl-dev zlib1g-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth
           sudo mkdir -p /run/sshd
