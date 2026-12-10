@@ -16,11 +16,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: e26215d254c5c0b0f9e911632373f61f81137e9b
+          ref: 5fb92f3118d438c9ca5a20f4478f1e801802ab00
           persist-credentials: false
       - name: Install Linux dependencies
         run: |
-          test "$(git rev-parse HEAD)" = 'e26215d254c5c0b0f9e911632373f61f81137e9b'
+          test "$(git rev-parse HEAD)" = '5fb92f3118d438c9ca5a20f4478f1e801802ab00'
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libudev-dev libssl-dev zlib1g-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth
           mkdir -p apps/desktop/dist
