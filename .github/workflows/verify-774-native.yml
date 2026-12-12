@@ -1,0 +1,40 @@
+name: Verify PR 774 native receivers
+on:
+  push:
+    branches: [verify/774-native-6a17173d]
+    paths:
+      - '.github/workflows/verify-774-native.yml'
+      - '.github/verify774/native.sh'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 160
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6a17173d971a4b64912ce7a3586e97d5fa03218c
+          path: product
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install PostgreSQL 18 and desktop build dependencies
+        run: |
+          sudo apt-get update -qq
+          if ! apt-cache show postgresql-18 >/dev/null 2>&1; then
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          fi
+          sudo apt-get install -y postgresql-18 libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth dbus-x11 openssh-server tmux socat busybox-static mosh
+          mkdir -p product/apps/desktop/dist
+      - name: Run the booked serial native subset
+        run: bash .github/verify774/native.sh
+      - name: Record exit and log digests
+        if: always()
+        run: |
+          d="$RUNNER_TEMP/native-receipts"
+          if test -f "$d/exit"; then cat "$d/exit"; fi
+          if test -d "$d"; then (cd "$d" && sha256sum -- *.log); fi
