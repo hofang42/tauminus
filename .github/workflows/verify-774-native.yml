@@ -2,9 +2,6 @@ name: Verify PR 774 native receivers
 on:
   push:
     branches: [verify/774-native-6a17173d]
-    paths:
-      - '.github/workflows/verify-774-native.yml'
-      - '.github/verify774/native.sh'
 permissions:
   contents: read
 jobs:
